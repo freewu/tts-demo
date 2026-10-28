@@ -20,6 +20,37 @@ function formatBytes(bytes: number): string {
   return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[unit]}`;
 }
 
+const PREPARE_LABEL: Record<string, string> = {
+  downloading: "下载中…",
+  ready: "重新准备",
+  partial: "继续下载",
+  missing: "准备",
+};
+
+function weightsText(w: ModelInfo["weights"] | undefined): string {
+  if (!w) return "未下载";
+  switch (w.state) {
+    case "ready":
+      return w.downloaded_bytes > 0
+        ? `已就绪 · ${formatBytes(w.downloaded_bytes)}`
+        : "无需权重";
+    case "downloading":
+      return `下载中 · ${bytesPair(w)}`;
+    case "partial":
+      return `未下完 · ${bytesPair(w)}`;
+    default:
+      return w.total_bytes > 0 ? `未下载 · 约 ${formatBytes(w.total_bytes)}` : "未下载";
+  }
+}
+
+function bytesPair(w: ModelInfo["weights"]): string {
+  let text = formatBytes(w.downloaded_bytes);
+  if (w.total_bytes > 0) text += ` / ${formatBytes(w.total_bytes)}`;
+  if (w.percent != null) text += ` · ${Math.round(w.percent)}%`;
+  if (w.files_total > 0) text += ` · ${w.files_done}/${w.files_total} 文件`;
+  return text;
+}
+
 const STATE_LABEL: Record<string, string> = {
   idle: "未加载",
   preparing: "准备中",
@@ -37,6 +68,10 @@ export default function ModelCard({
 }: Props) {
   const state = model.runtime.state;
   const hub = model.hub ?? undefined;
+  const weights = model.weights;
+  const weightsReady = weights?.state === "ready";
+  const downloading = weights?.state === "downloading";
+  const showBar = downloading || weights?.state === "partial";
   const hubBadge = !hub
     ? null
     : hub.exists
@@ -74,6 +109,36 @@ export default function ModelCard({
         <span className="pill">{model.size_hint || "未标注体积"}</span>
       </div>
 
+      {model.repo && (
+        <div className="weights">
+          <div className="weights-head">
+            <span className="muted small">权重</span>
+            <span className={weightsReady ? "ok small" : "muted small"}>
+              {weightsText(weights)}
+            </span>
+          </div>
+          {showBar && (
+            <div
+              className={`bar ${downloading ? "bar-live" : "bar-idle"}`}
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={weights?.percent ?? undefined}
+            >
+              <span style={{ width: `${weights?.percent ?? 100}%` }} />
+            </div>
+          )}
+          {!weightsReady && (
+            <p className="muted small hint">
+              {weights?.message ||
+                (weights?.state === "partial"
+                  ? "下载没完成，点「继续下载」从断点接着下，已下载的不会重复下。"
+                  : "点「准备」会先装依赖再下载权重；下完才能激活。")}
+            </p>
+          )}
+        </div>
+      )}
+
       {hub && (
         <div className="hub-line">
           <span className={hub.exists ? "ok" : "warn"}>
@@ -97,14 +162,16 @@ export default function ModelCard({
         <div className="actions">
           <button
             className="btn ghost"
-            disabled={busy !== null}
+            disabled={busy !== null || downloading}
+            title={downloading ? "下载进行中" : undefined}
             onClick={() => onPrepare(model.id)}
           >
-            准备
+            {PREPARE_LABEL[weights?.state ?? "missing"] ?? "准备"}
           </button>
           <button
             className="btn primary"
-            disabled={busy !== null || model.active}
+            disabled={busy !== null || model.active || !weightsReady}
+            title={weightsReady ? undefined : "权重没下完，先点「准备」"}
             onClick={() => onActivate(model.id)}
           >
             {model.active ? "使用中" : "切换"}

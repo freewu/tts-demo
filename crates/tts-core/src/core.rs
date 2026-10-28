@@ -1,7 +1,7 @@
 //! 门面：模型列表 / 环境准备 / 模型切换 / 合成。
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::assets;
 use crate::env::PythonEnv;
-use crate::events::EventBus;
+use crate::events::{Event, EventBus, ProgressBytes};
 use crate::hub::{HfClient, RepoInfo};
 use crate::models::{Catalog, ModelSpec};
 use crate::paths::Paths;
@@ -23,6 +23,113 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// 人读的字节数（1.2 GiB 这种）。
+pub fn human_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = n as f64;
+    let mut idx = 0;
+    while value >= 1024.0 && idx < UNITS.len() - 1 {
+        value /= 1024.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{} {}", n, UNITS[idx])
+    } else {
+        format!("{value:.1} {}", UNITS[idx])
+    }
+}
+
+/// worker 上报的实时进度（下载 / 加载），只在内存里。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProgressState {
+    pub stage: String,
+    #[serde(default)]
+    pub percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<ProgressBytes>,
+    pub updated_at: u64,
+}
+
+/// 权重下载状态：磁盘扫描 + 完成标记合成出来的结论。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WeightsStatus {
+    /// missing | partial | downloading | ready
+    pub state: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub files_done: u32,
+    pub files_total: u32,
+    #[serde(default)]
+    pub percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    pub updated_at: u64,
+}
+
+impl WeightsStatus {
+    pub fn ready(&self) -> bool {
+        self.state == "ready"
+    }
+
+    /// 「已下载 1.2 GiB / 2.8 GiB（42%）」这类描述，出错时给用户看。
+    pub fn describe(&self) -> String {
+        if self.ready() {
+            return format!("权重已就绪（{}）", human_bytes(self.downloaded_bytes));
+        }
+        if self.state == "missing" {
+            return match self.total_bytes {
+                0 => "权重尚未下载".to_string(),
+                total => format!("权重尚未下载（约 {}）", human_bytes(total)),
+            };
+        }
+        let mut text = match self.total_bytes {
+            0 => format!("已下载 {}", human_bytes(self.downloaded_bytes)),
+            total => format!(
+                "已下载 {} / {}",
+                human_bytes(self.downloaded_bytes),
+                human_bytes(total)
+            ),
+        };
+        if let Some(percent) = self.percent {
+            text.push_str(&format!("（{percent:.0}%）"));
+        }
+        if let Some(msg) = &self.message {
+            text.push_str(&format!("，{msg}"));
+        }
+        text
+    }
+}
+
+/// 模型还没准备好（权重没下完 / 依赖没装），对应 HTTP 409。
+#[derive(Debug)]
+pub struct NotReady {
+    pub model: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for NotReady {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NotReady {}
+
+/// 下载完成标记（写在 `$TTS_HOME/models/state/<id>/ready.json`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ReadyMarker {
+    repo: String,
+    #[serde(default)]
+    revision: Option<String>,
+    #[serde(default)]
+    bytes: u64,
+    #[serde(default)]
+    files: u32,
+    at: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelRuntime {
     /// idle | preparing | ready | running | error
@@ -30,6 +137,9 @@ pub struct ModelRuntime {
     pub message: Option<String>,
     pub updated_at: u64,
     pub voices: Vec<String>,
+    /// 实时进度（下载 / 加载），没有就是 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<ProgressState>,
 }
 
 impl Default for ModelRuntime {
@@ -39,7 +149,15 @@ impl Default for ModelRuntime {
             message: None,
             updated_at: now_ms(),
             voices: Vec::new(),
+            progress: None,
         }
+    }
+}
+
+impl ModelRuntime {
+    /// 正在下载权重（UI 据此显示进行中的进度条）。
+    pub fn downloading(&self) -> Option<&ProgressState> {
+        self.progress.as_ref().filter(|p| p.stage == "download")
     }
 }
 
@@ -50,7 +168,10 @@ pub struct ModelInfo {
     pub runtime: ModelRuntime,
     pub active: bool,
     pub installed: bool,
+    /// 兼容旧字段：等价于 `weights.state == "ready"`。
     pub weights_cached: bool,
+    /// 权重下载状态（含进度），UI 用它画进度条、决定能不能激活。
+    pub weights: WeightsStatus,
     pub hub: Option<RepoInfo>,
 }
 
@@ -81,6 +202,20 @@ pub struct SynthResponse {
     pub meta: serde_json::Value,
 }
 
+/// 离开作用域时把模型从「正在准备」集合里摘掉。
+struct PrepareGuard<'a> {
+    set: &'a Mutex<HashSet<String>>,
+    id: String,
+}
+
+impl Drop for PrepareGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.set.lock() {
+            set.remove(&self.id);
+        }
+    }
+}
+
 pub struct Core {
     pub paths: Paths,
     pub catalog: Catalog,
@@ -94,6 +229,8 @@ pub struct Core {
     active: Mutex<Option<String>>,
     /// 串行化 python 依赖安装，避免并发 pip 打架。
     install_lock: AsyncMutex<()>,
+    /// 正在准备的模型（防止重复点击触发两份下载）。
+    preparing: Mutex<HashSet<String>>,
 }
 
 impl Core {
@@ -147,10 +284,46 @@ impl Core {
             hub_cache: AsyncMutex::new(HashMap::new()),
             active: Mutex::new(None),
             install_lock: AsyncMutex::new(()),
+            preparing: Mutex::new(HashSet::new()),
         });
 
-        // 后台预热 Hub 元数据，避免首次 /api/models 被网络阻塞
+        // 订阅事件总线：把 worker 上报的进度写进 runtime，并把结束态清干净
         {
+            let weak: Weak<Self> = Arc::downgrade(&core);
+            let mut rx = core.events.subscribe();
+            tokio::spawn(async move {
+                loop {
+                    match rx.recv().await {
+                        Ok(Event::Progress {
+                            source,
+                            stage,
+                            percent,
+                            message,
+                            bytes,
+                            ts,
+                        }) => {
+                            let Some(core) = weak.upgrade() else { break };
+                            core.note_progress(&source, &stage, percent, message, bytes, ts);
+                        }
+                        Ok(Event::Status { model, state, .. }) => {
+                            let Some(core) = weak.upgrade() else { break };
+                            if matches!(state.as_str(), "ready" | "error" | "idle") {
+                                core.clear_progress(&model);
+                            }
+                        }
+                        Ok(_) => {}
+                        // 订阅者跟不上时只丢事件，不能退出循环
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+
+        // 后台预热 Hub 元数据，避免首次 /api/models 被网络阻塞
+        // （离线/测试环境设 TTS_NO_PREWARM=1 可以跳过，否则 DNS 兜底要等十几秒）
+        let prewarm = std::env::var("TTS_NO_PREWARM").is_err();
+        if prewarm {
             let core = core.clone();
             tokio::spawn(async move {
                 let repos: Vec<String> = core
@@ -295,13 +468,198 @@ impl Core {
         self.env.status(tool.as_deref()).await
     }
 
+    // -------------------------------------------------------- 权重下载状态
+
+    /// 权重是否已完整下载：只认「完成标记 + 缓存目录还在」。
+    /// 之前的实现只看缓存目录是否存在，导致下到一半也能激活。
     pub fn weights_cached(&self, spec: &ModelSpec) -> bool {
+        self.weights_status(spec, None, 0).ready()
+    }
+
+    /// 模型直接指向本地权重目录时不用下载。
+    fn local_dir(&self, spec: &ModelSpec) -> Option<String> {
+        spec.options_json()
+            .get("local_dir")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    fn marker(&self, spec: &ModelSpec) -> Option<ReadyMarker> {
         if spec.repo.trim().is_empty() {
-            return true;
+            return None;
         }
-        match spec.repo_cache_dir() {
-            Some(dir) => self.paths.hf_home().join(dir).exists(),
-            None => false,
+        let dir = spec.repo_cache_dir()?;
+        if !self.paths.hf_home().join(dir).exists() {
+            return None;
+        }
+        let raw = std::fs::read_to_string(self.paths.model_ready_marker(&spec.id)).ok()?;
+        let marker: ReadyMarker = serde_json::from_str(&raw).ok()?;
+        (marker.repo == spec.repo).then_some(marker)
+    }
+
+    fn write_marker(&self, spec: &ModelSpec, bytes: u64, files: u32) {
+        let marker = ReadyMarker {
+            repo: spec.repo.clone(),
+            revision: spec
+                .options_json()
+                .get("revision")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            bytes,
+            files,
+            at: now_ms(),
+        };
+        let path = self.paths.model_ready_marker(&spec.id);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match serde_json::to_string_pretty(&marker) {
+            Ok(raw) => {
+                if let Err(err) = std::fs::write(&path, raw) {
+                    self.events
+                        .warn(&spec.id, format!("写入就绪标记失败：{err}"));
+                }
+            }
+            Err(err) => self
+                .events
+                .warn(&spec.id, format!("序列化就绪标记失败：{err}")),
+        }
+    }
+
+    fn remove_marker(&self, id: &str) {
+        let _ = std::fs::remove_file(self.paths.model_ready_marker(id));
+    }
+
+    /// 扫描 HF 缓存：已下载字节（含 `.incomplete` 半截文件）与文件数。
+    pub fn cache_bytes(&self, spec: &ModelSpec) -> (u64, u32) {
+        let Some(dir) = spec.repo_cache_dir() else {
+            return (0, 0);
+        };
+        let root = self.paths.hf_home().join(dir);
+        let mut bytes = 0u64;
+        if let Ok(entries) = std::fs::read_dir(root.join("blobs")) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    bytes += meta.len();
+                }
+            }
+        }
+        let mut files = 0u32;
+        if let Ok(entries) = std::fs::read_dir(root.join("snapshots")) {
+            for rev in entries.flatten() {
+                if let Ok(inner) = std::fs::read_dir(rev.path()) {
+                    files += inner.flatten().count() as u32;
+                }
+            }
+        }
+        (bytes, files)
+    }
+
+    /// 合成权重状态：完成标记 > 实时进度 > 磁盘扫描。
+    pub fn weights_status(
+        &self,
+        spec: &ModelSpec,
+        live: Option<&ProgressState>,
+        hub_total: u64,
+    ) -> WeightsStatus {
+        if spec.repo.trim().is_empty() {
+            return WeightsStatus {
+                state: "ready".into(),
+                percent: Some(100.0),
+                message: Some("无需下载权重".into()),
+                updated_at: now_ms(),
+                ..Default::default()
+            };
+        }
+
+        let (disk_bytes, disk_files) = self.cache_bytes(spec);
+        if let Some(dir) = self.local_dir(spec) {
+            return WeightsStatus {
+                state: "ready".into(),
+                downloaded_bytes: disk_bytes,
+                total_bytes: disk_bytes,
+                files_done: disk_files,
+                files_total: disk_files,
+                percent: Some(100.0),
+                message: Some(format!("使用本地权重目录 {dir}")),
+                updated_at: now_ms(),
+            };
+        }
+        if let Some(marker) = self.marker(spec) {
+            let bytes = disk_bytes.max(marker.bytes);
+            let files = disk_files.max(marker.files);
+            return WeightsStatus {
+                state: "ready".into(),
+                downloaded_bytes: bytes,
+                total_bytes: bytes,
+                files_done: files,
+                files_total: files,
+                percent: Some(100.0),
+                message: Some("权重已就绪".into()),
+                updated_at: marker.at,
+            };
+        }
+
+        let live_bytes = live.and_then(|p| p.bytes);
+        let downloaded = disk_bytes.max(live_bytes.map(|b| b.done).unwrap_or(0));
+        // 体积优先信实时进度，其次信 Hub 元数据；都没有就显示“体积未知”
+        let total = live_bytes
+            .map(|b| b.total)
+            .filter(|t| *t > 0)
+            .unwrap_or(hub_total);
+        let downloading = live.is_some();
+        WeightsStatus {
+            state: if downloading {
+                "downloading".into()
+            } else if downloaded > 0 {
+                "partial".into()
+            } else {
+                "missing".into()
+            },
+            downloaded_bytes: downloaded,
+            total_bytes: total,
+            files_done: live_bytes
+                .map(|b| b.files_done)
+                .unwrap_or(0)
+                .max(disk_files),
+            files_total: live_bytes.map(|b| b.files_total).unwrap_or(0),
+            percent: (total > 0).then(|| (downloaded as f64 / total as f64 * 100.0).min(100.0)),
+            message: live.and_then(|p| p.message.clone()),
+            updated_at: now_ms(),
+        }
+    }
+
+    fn note_progress(
+        &self,
+        source: &str,
+        stage: &str,
+        percent: Option<f64>,
+        message: String,
+        bytes: Option<ProgressBytes>,
+        ts: u64,
+    ) {
+        if !matches!(stage, "download" | "load") {
+            return;
+        }
+        let mut map = self.runtime.lock().unwrap();
+        let entry = map.entry(source.to_string()).or_default();
+        entry.progress = Some(ProgressState {
+            stage: stage.to_string(),
+            percent,
+            message: (!message.is_empty()).then_some(message),
+            bytes,
+            updated_at: ts,
+        });
+        entry.updated_at = ts;
+    }
+
+    fn clear_progress(&self, id: &str) {
+        if let Ok(mut map) = self.runtime.lock() {
+            if let Some(entry) = map.get_mut(id) {
+                entry.progress = None;
+            }
         }
     }
 
@@ -354,10 +712,16 @@ impl Core {
                     runtime.voices = snap.voices.clone();
                 }
             }
-            let weights_cached = self.weights_cached(spec);
+            let weights = self.weights_status(
+                spec,
+                runtime.downloading(),
+                hub.as_ref().map(|h| h.total_bytes).unwrap_or(0),
+            );
+            let weights_cached = weights.ready();
             out.push(ModelInfo {
                 installed: self.extras_ready(&status, spec) && weights_cached,
                 weights_cached,
+                weights,
                 active: self.is_active(&spec.id),
                 runtime,
                 hub,
@@ -410,6 +774,18 @@ impl Core {
     /// 准备一个模型：安装依赖 + 可选地预下载权重。
     pub async fn prepare(&self, id: &str) -> Result<()> {
         let spec = self.spec(id)?.clone();
+        {
+            let mut set = self.preparing.lock().unwrap();
+            if !set.insert(id.to_string()) {
+                bail!("{id} 正在准备中，进度见「日志」");
+            }
+        }
+        let _guard = PrepareGuard {
+            set: &self.preparing,
+            id: id.to_string(),
+        };
+
+        self.clear_progress(id);
         self.set_state(id, "preparing", Some("开始准备".into()));
 
         if let Err(err) = self.setup_env(Some(id)).await {
@@ -420,6 +796,16 @@ impl Core {
 
         if spec.repo.trim().is_empty() {
             self.set_state(id, "ready", Some("无需下载权重".into()));
+            return Ok(());
+        }
+
+        if self.weights_cached(&spec) {
+            let (bytes, _) = self.cache_bytes(&spec);
+            self.set_state(
+                id,
+                "ready",
+                Some(format!("依赖已就绪，权重已下载（{}）", human_bytes(bytes))),
+            );
             return Ok(());
         }
 
@@ -452,16 +838,31 @@ impl Core {
 
         // 用 worker 的 prefetch 命令下载权重，成功后立即退出释放内存
         self.set_state(id, "preparing", Some("下载权重".into()));
-        let worker = Worker::spawn(&spec, &self.env, &self.paths, self.events.clone()).await?;
+        let worker = match Worker::spawn(&spec, &self.env, &self.paths, self.events.clone()).await {
+            Ok(w) => w,
+            Err(err) => {
+                let msg = format!("启动 worker 失败: {err}");
+                self.set_state(id, "error", Some(msg.clone()));
+                return Err(anyhow!(msg));
+            }
+        };
         let result = worker.prefetch().await;
         worker.shutdown().await;
 
         match result {
             Ok(_) => {
-                self.set_state(id, "ready", Some("准备完成".into()));
+                let (bytes, files) = self.cache_bytes(&spec);
+                self.write_marker(&spec, bytes, files);
+                self.clear_progress(id);
+                self.set_state(
+                    id,
+                    "ready",
+                    Some(format!("权重就绪（{}）", human_bytes(bytes))),
+                );
                 Ok(())
             }
             Err(err) => {
+                self.remove_marker(id);
                 let msg = format!("权重准备失败: {err}");
                 self.set_state(id, "error", Some(msg.clone()));
                 Err(anyhow!(msg))
@@ -480,6 +881,55 @@ impl Core {
         }
 
         let spec = self.spec(id)?.clone();
+
+        // 权重没下载完就不许激活：否则 worker 会在 load 阶段偷偷下载，
+        // 用户看不到进度，失败信息也难懂。
+        // 这里不探测 Hub：激活路径不该被网络拖住，体积信息用缓存里的那份
+        let live = self.state_of(id).progress;
+        let weights =
+            self.weights_status(&spec, live.as_ref().filter(|p| p.stage == "download"), 0);
+        if !weights.ready() {
+            return Err(anyhow::Error::new(NotReady {
+                model: spec.id.clone(),
+                message: format!(
+                    "{} 还不能激活：{}。先在「模型」页点「{}」把权重下完。",
+                    spec.name,
+                    weights.describe(),
+                    if weights.state == "missing" {
+                        "准备"
+                    } else {
+                        "继续下载"
+                    }
+                ),
+            }));
+        }
+
+        // 依赖也必须先准备好：worker 需要 venv 里的 python，缺了只会报
+        // 「python 环境未就绪」，不如在这里一次说清楚该点哪儿。
+        let env = self.env_status().await;
+        if !self.extras_ready(&env, &spec) {
+            let missing: Vec<&str> = spec
+                .extras
+                .iter()
+                .map(String::as_str)
+                .filter(|e| !env.extras.iter().any(|have| have == e))
+                .collect();
+            return Err(anyhow::Error::new(NotReady {
+                model: spec.id.clone(),
+                message: if !env.ready {
+                    format!(
+                        "{} 还不能激活：python 环境还没准备好，先在「模型」页点「准备」（会建 venv 并装依赖）。",
+                        spec.name
+                    )
+                } else {
+                    format!(
+                        "{} 还不能激活：缺少 python 依赖 {:?}，先在「模型」页点「准备」。",
+                        spec.name, missing
+                    )
+                },
+            }));
+        }
+
         self.deactivate_all().await;
 
         self.set_state(id, "preparing", Some("加载模型".into()));
@@ -624,5 +1074,180 @@ impl Core {
             "paths": self.paths.describe().into_iter().collect::<HashMap<_, _>>(),
             "active": self.active_model(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    async fn scratch_core() -> (Arc<Core>, PathBuf) {
+        // 测试里不探测 Hub：离线时 DNS 兜底会让整个进程退出时干等十几秒
+        std::env::set_var("TTS_NO_PREWARM", "1");
+        let root = std::env::temp_dir().join(format!("tts-core-{}", uuid::Uuid::new_v4()));
+        let core = Core::init_with(Some(root.clone()))
+            .await
+            .expect("初始化 Core");
+        (core, root)
+    }
+
+    fn breeze(core: &Core) -> ModelSpec {
+        core.spec("breeze-tts-2").expect("breeze 存在").clone()
+    }
+
+    /// 在 HF 缓存里写一个「下了一半」的 blobs 文件。
+    fn write_partial_cache(core: &Core, spec: &ModelSpec, bytes: usize) {
+        let dir = core
+            .paths
+            .hf_home()
+            .join(spec.repo_cache_dir().unwrap())
+            .join("blobs");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("deadbeef.incomplete"), vec![0u8; bytes]).unwrap();
+    }
+
+    #[tokio::test]
+    async fn weights_start_missing_then_partial() {
+        let (core, root) = scratch_core().await;
+        let spec = breeze(&core);
+
+        let st = core.weights_status(&spec, None, 0);
+        assert_eq!(st.state, "missing");
+        assert_eq!(st.downloaded_bytes, 0);
+        assert_eq!(st.percent, None);
+
+        write_partial_cache(&core, &spec, 1024);
+        let st = core.weights_status(&spec, None, 4096);
+        assert_eq!(st.state, "partial", "半截文件只能算 partial");
+        assert_eq!(st.downloaded_bytes, 1024);
+        assert_eq!(st.percent, Some(25.0));
+        assert!(!st.ready());
+        assert!(st.describe().contains("25%"));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn marker_makes_weights_ready() {
+        let (core, root) = scratch_core().await;
+        let spec = breeze(&core);
+        write_partial_cache(&core, &spec, 2048);
+
+        core.write_marker(&spec, 2048, 1);
+        let st = core.weights_status(&spec, None, 4096);
+        assert_eq!(st.state, "ready");
+        assert!(core.weights_cached(&spec));
+        assert_eq!(st.downloaded_bytes, 2048);
+        assert_eq!(st.percent, Some(100.0));
+
+        // 缓存被删掉后标记应该失效（不能拿旧标记骗过激活）
+        std::fs::remove_dir_all(core.paths.hf_home()).ok();
+        assert!(!core.weights_cached(&spec));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn activation_requires_finished_download() {
+        let (core, root) = scratch_core().await;
+        let spec = breeze(&core);
+        write_partial_cache(&core, &spec, 512);
+
+        let err = core
+            .activate("breeze-tts-2")
+            .await
+            .expect_err("未下载完不应激活");
+        let not_ready = err
+            .downcast_ref::<NotReady>()
+            .expect("应该是 NotReady（HTTP 409）");
+        assert_eq!(not_ready.model, "breeze-tts-2");
+        assert!(
+            not_ready.message.contains("还不能激活"),
+            "{}",
+            not_ready.message
+        );
+        assert!(
+            not_ready.message.contains("继续下载"),
+            "{}",
+            not_ready.message
+        );
+
+        // 没有 worker 被启动
+        assert!(core.active_model().is_none());
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn progress_events_feed_weights_status() {
+        let (core, root) = scratch_core().await;
+        core.events.progress_bytes(
+            "breeze-tts-2",
+            "download",
+            Some(50.0),
+            "正在下载 model.safetensors",
+            Some(ProgressBytes {
+                done: 50,
+                total: 100,
+                files_done: 1,
+                files_total: 2,
+            }),
+        );
+
+        // 事件是后台任务消费的，等它落到 runtime 上
+        for _ in 0..100 {
+            if core.state_of("breeze-tts-2").progress.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let runtime = core.state_of("breeze-tts-2");
+        let live = runtime.downloading().expect("应该有下载进度");
+        assert_eq!(live.percent, Some(50.0));
+        assert_eq!(live.message.as_deref(), Some("正在下载 model.safetensors"));
+
+        let spec = breeze(&core);
+        let weights = core.weights_status(&spec, Some(live), 0);
+        assert_eq!(weights.state, "downloading");
+        // 磁盘上还没有文件，靠实时字节兜底
+        assert_eq!(weights.downloaded_bytes, 50);
+        assert_eq!(weights.total_bytes, 100);
+        assert_eq!(weights.percent, Some(50.0));
+        assert!(!weights.ready());
+
+        // 结束态把进度清掉，免得 UI 一直显示「下载中」
+        core.events.status("breeze-tts-2", "ready", None);
+        for _ in 0..100 {
+            if core.state_of("breeze-tts-2").progress.is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(core.state_of("breeze-tts-2").progress.is_none());
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn local_dir_counts_as_ready() {
+        let (core, root) = scratch_core().await;
+        let mut spec = breeze(&core);
+        spec.options = Some(serde_json::json!({ "local_dir": "/tmp/weights" }));
+
+        let st = core.weights_status(&spec, None, 0);
+        assert_eq!(st.state, "ready", "local_dir 不用下载，直接算就绪");
+        assert!(st.describe().contains("已就绪"));
+        assert!(core.weights_cached(&spec));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn human_bytes_is_sane() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(999), "999 B");
+        assert_eq!(human_bytes(1536), "1.5 KiB");
+        assert_eq!(human_bytes(3 * 1024 * 1024 * 1024), "3.0 GiB");
     }
 }

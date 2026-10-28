@@ -33,15 +33,24 @@ def log(message: str, level: str = "info") -> None:
     _emit({"type": "log", "level": level, "message": message})
 
 
-def progress(stage: str, percent: Optional[float] = None, message: str = "") -> None:
-    _emit(
-        {
-            "type": "progress",
-            "stage": stage,
-            "percent": percent,
-            "message": message,
-        }
-    )
+def progress(
+    stage: str, percent: Optional[float] = None, message: str = "", **extra: Any
+) -> None:
+    """上报进度。
+
+    `extra` 用来带结构化细节（下载时是 bytes / total_bytes / files_done /
+    files_total / file），Rust 侧会原样转成 SSE 事件，UI 就能画进度条。
+    """
+    payload: Dict[str, Any] = {
+        "type": "progress",
+        "stage": stage,
+        "percent": percent,
+        "message": message,
+    }
+    for key, value in extra.items():
+        if value is not None:
+            payload[key] = value
+    _emit(payload)
 
 
 def result(req_id: Optional[str], **data: Any) -> None:

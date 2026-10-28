@@ -190,6 +190,82 @@ func (u *ui) chip(get func() string, tone colorFn) core.Node {
 	}
 }
 
+// progressBar 是一条细进度条；percent 为 nil 表示体积未知（不确定态）。
+func (u *ui) progressBar(percent *float64) core.Node {
+	p := percent
+	fill := func() float32 {
+		if p == nil {
+			return 100
+		}
+		v := float32(*p)
+		if v < 2 {
+			v = 2
+		}
+		if v > 100 {
+			v = 100
+		}
+		return v
+	}
+	return core.View{
+		StyleFunc: func() core.Style {
+			return core.Style{
+				Height:       core.Pt(6),
+				CornerRadius: 3,
+				Background:   u.pal().SurfacePressed,
+			}
+		},
+		Children: []core.Node{core.View{
+			StyleFunc: func() core.Style {
+				c := u.pal().Accent
+				if p == nil {
+					c = u.pal().Accent.Faded(0.35)
+				}
+				return core.Style{
+					Width:        core.Pct(fill()),
+					Height:       core.Pt(6),
+					CornerRadius: 3,
+					Background:   c,
+				}
+			},
+		}},
+	}
+}
+
+// weightsText 是「权重」这一行的摘要。
+func (u *ui) weightsText(w WeightsStatus) string {
+	switch w.State {
+	case "ready":
+		if w.DownloadedBytes == 0 {
+			return "无需权重"
+		}
+		return "已就绪 · " + fmtBytes(w.DownloadedBytes)
+	case "downloading":
+		return "下载中 · " + u.bytesPair(w)
+	case "partial":
+		return "未下完 · " + u.bytesPair(w)
+	default:
+		if w.TotalBytes > 0 {
+			return "未下载 · 约 " + fmtBytes(w.TotalBytes)
+		}
+		return "未下载"
+	}
+}
+
+// bytesPair 是「1.2 GiB / 2.8 GiB · 42% · 12/24 文件」。
+func (u *ui) bytesPair(w WeightsStatus) string {
+	out := fmtBytes(w.DownloadedBytes)
+	if w.TotalBytes > 0 {
+		out += " / " + fmtBytes(w.TotalBytes)
+	}
+	if w.Percent != nil {
+		out += fmt.Sprintf(" · %.0f%%", *w.Percent)
+	}
+	if w.FilesTotal > 0 {
+		out += fmt.Sprintf(" · %d/%d 文件", w.FilesDone, w.FilesTotal)
+	}
+	return out
+}
+
 // navItem 是左栏的一颗导航。
 func (u *ui) navItem(id, label, hint string) core.Node {
 	active := func() bool { return u.page.Get() == id }

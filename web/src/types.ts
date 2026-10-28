@@ -28,11 +28,38 @@ export interface RepoInfo {
   error?: string | null;
 }
 
+export interface ProgressBytes {
+  done: number;
+  total: number;
+  files_done: number;
+  files_total: number;
+}
+
+export interface ProgressState {
+  stage: string;
+  percent?: number | null;
+  message?: string | null;
+  bytes?: ProgressBytes | null;
+  updated_at: number;
+}
+
+export interface WeightsStatus {
+  state: "missing" | "partial" | "downloading" | "ready" | string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  files_done: number;
+  files_total: number;
+  percent?: number | null;
+  message?: string | null;
+  updated_at: number;
+}
+
 export interface ModelRuntime {
   state: "idle" | "preparing" | "ready" | "running" | "error" | string;
   message?: string | null;
   updated_at: number;
   voices: string[];
+  progress?: ProgressState | null;
 }
 
 export interface ModelInfo {
@@ -54,6 +81,7 @@ export interface ModelInfo {
   active: boolean;
   installed: boolean;
   weights_cached: boolean;
+  weights: WeightsStatus;
   hub?: RepoInfo | null;
 }
 
@@ -143,6 +171,7 @@ export interface ProgressEvent extends BaseEvent {
   stage: string;
   percent?: number | null;
   message: string;
+  bytes?: ProgressBytes | null;
 }
 
 export interface StatusEvent extends BaseEvent {

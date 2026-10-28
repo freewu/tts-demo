@@ -20,6 +20,9 @@ pub enum Event {
         stage: String,
         percent: Option<f64>,
         message: String,
+        /// 带字节数的进度（下载权重时），UI 用它画确定的进度条。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<ProgressBytes>,
     },
     /// 模型状态变化：idle | preparing | ready | running | error
     Status {
@@ -34,6 +37,19 @@ pub enum Event {
         state: String,
         message: String,
     },
+}
+
+/// 下载/加载进度的结构化细节。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressBytes {
+    #[serde(default)]
+    pub done: u64,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub files_done: u32,
+    #[serde(default)]
+    pub files_total: u32,
 }
 
 fn now_ms() -> u64 {
@@ -79,6 +95,15 @@ impl EventBus {
     pub fn emit(&self, ev: Event) {
         {
             let mut ring = self.ring.lock().unwrap();
+            // 下载进度每秒好几条：环形缓冲只保留每个 (source, stage) 的最新一条，
+            // 否则真日志会被进度挤掉。SSE 订阅者不受影响，仍能收到每一条。
+            if let Event::Progress { source, stage, .. } = &ev {
+                if let Some(pos) = ring.iter().rposition(|e| {
+                    matches!(e, Event::Progress { source: s, stage: st, .. } if s == source && st == stage)
+                }) {
+                    ring.remove(pos);
+                }
+            }
             if ring.len() == self.capacity {
                 ring.pop_front();
             }
@@ -115,12 +140,24 @@ impl EventBus {
         percent: Option<f64>,
         message: impl Into<String>,
     ) {
+        self.progress_bytes(source, stage, percent, message, None);
+    }
+
+    pub fn progress_bytes(
+        &self,
+        source: &str,
+        stage: &str,
+        percent: Option<f64>,
+        message: impl Into<String>,
+        bytes: Option<ProgressBytes>,
+    ) {
         self.emit(Event::Progress {
             ts: now_ms(),
             source: source.to_string(),
             stage: stage.to_string(),
             percent,
             message: message.into(),
+            bytes,
         });
     }
 

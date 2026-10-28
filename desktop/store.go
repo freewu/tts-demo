@@ -426,16 +426,26 @@ func (u *ui) connect() {
 }
 
 // poll 定时刷新，保证准备/激活的进度能自己走起来。
+// poll 定期拉一次后端状态。有人正在下载权重时加快到 0.7s，
+// 进度条才不会一格一格的跳；闲下来回到 2s，别白白打接口。
 func (u *ui) poll() {
 	go func() {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
 		for {
 			select {
 			case <-u.ctx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
 				u.refresh()
+				interval := 2 * time.Second
+				for _, m := range u.data().models {
+					if m.Weights.State == "downloading" {
+						interval = 700 * time.Millisecond
+						break
+					}
+				}
+				timer.Reset(interval)
 			}
 		}
 	}()

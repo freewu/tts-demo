@@ -54,6 +54,13 @@ impl ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(err: anyhow::Error) -> Self {
+        // 模型没准备好（权重没下完 / 依赖没装）是「状态冲突」，不是服务器错误
+        if let Some(not_ready) = err.downcast_ref::<tts_core::core::NotReady>() {
+            return Self {
+                status: StatusCode::CONFLICT,
+                message: not_ready.message.clone(),
+            };
+        }
         Self::internal(err.to_string())
     }
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,31 @@ func TestRealBackendContract(t *testing.T) {
 		}
 	}
 
+	// 每个模型都要有 weights 状态；没有 repo 的（mock）直接算就绪
+	byID := map[string]ModelInfo{}
+	for _, m := range models.Models {
+		byID[m.ID] = m
+		if m.Weights.State == "" {
+			t.Errorf("%s 缺少 weights.state", m.ID)
+		}
+		if m.WeightsCached != m.Weights.Ready() {
+			t.Errorf("%s 的 weights_cached 与 weights.state 不一致", m.ID)
+		}
+	}
+	if !byID["mock"].Weights.Ready() {
+		t.Error("mock 没有权重，应该直接 ready")
+	}
+	// 离线环境下 breeze 没下权重：不许激活，且要给出 409
+	if !byID["breeze-tts-2"].Weights.Ready() {
+		err := cl.do(ctx, "POST", "/api/models/breeze-tts-2/activate", nil, nil, 20*time.Second)
+		if err == nil {
+			t.Fatal("权重没下完却激活成功了")
+		}
+		if !strings.Contains(err.Error(), "还不能激活") {
+			t.Fatalf("激活错误信息不对: %v", err)
+		}
+	}
+
 	var logs struct {
 		Events []Event `json:"events"`
 	}
@@ -86,6 +112,16 @@ func TestRealBackendUI(t *testing.T) {
 	app.WaitFor("text:Mock 合成器", 10*time.Second)
 	app.Find("text:BreezeTTS 2")
 	app.Find("text:hf-transformers")
+
+	// 真实后端上 breeze 的权重通常没下载：卡片写「未下载」，激活按钮禁用
+	app.Find("text:未下载")
+	if v := app.Find("id:activate-breeze-tts-2"); !v.Props.Disabled {
+		t.Error("breeze 权重没下载，激活按钮却可点")
+	}
+	// mock 没有仓库，权重一栏直接是「无需权重」
+	if app.Find("id:prepare-mock").Props.Disabled {
+		t.Error("mock 的「准备」不该被禁用")
+	}
 
 	app.Press("text:解释器与 venv")
 	app.WaitFor("text:应用内托管", 5*time.Second)

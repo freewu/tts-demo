@@ -5,6 +5,17 @@ interface Props {
   events: AppEvent[];
 }
 
+function fmt(bytes: number): string {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${value} B` : `${value.toFixed(1)} ${units[unit]}`;
+}
+
 function line(ev: AppEvent): { cls: string; text: string } {
   switch (ev.type) {
     case "log":
@@ -12,11 +23,19 @@ function line(ev: AppEvent): { cls: string; text: string } {
         cls: `log-${ev.level}`,
         text: `[${ev.source}/${ev.level}] ${ev.message}`,
       };
-    case "progress":
+    case "progress": {
+      // 下载进度带字节数时单独拼一小段，(done/total) 比百分比更好核对
+      let amount = "";
+      if (ev.bytes) {
+        amount = ev.bytes.total > 0
+          ? `${fmt(ev.bytes.done)} / ${fmt(ev.bytes.total)} `
+          : `${fmt(ev.bytes.done)} `;
+      }
       return {
         cls: "log-progress",
-        text: `[${ev.source}/${ev.stage}] ${ev.percent != null ? `${ev.percent.toFixed(0)}% ` : ""}${ev.message}`,
+        text: `[${ev.source}/${ev.stage}] ${amount}${ev.percent != null ? `${ev.percent.toFixed(0)}% ` : ""}${ev.message}`,
       };
+    }
     case "status":
       return {
         cls: "log-status",

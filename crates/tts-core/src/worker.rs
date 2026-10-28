@@ -240,8 +240,19 @@ impl Worker {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                let num = |key: &str| value.get(key).and_then(|v| v.as_u64());
+                let bytes = if num("bytes").is_some() || num("total_bytes").is_some() {
+                    Some(crate::events::ProgressBytes {
+                        done: num("bytes").unwrap_or(0),
+                        total: num("total_bytes").unwrap_or(0),
+                        files_done: num("files_done").unwrap_or(0) as u32,
+                        files_total: num("files_total").unwrap_or(0) as u32,
+                    })
+                } else {
+                    None
+                };
                 self.events
-                    .progress(&self.source(), &stage, percent, message);
+                    .progress_bytes(&self.source(), &stage, percent, message, bytes);
             }
             "ready" => {
                 let voices = value

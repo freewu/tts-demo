@@ -151,6 +151,22 @@ local_dir = "/path/to/weights"
 > `HF_ENDPOINT` 同时用于元数据探测、快照下载和 HF 缓存路径（`runtime/cache/hf`）。
 > 探测失败不会阻塞 UI，模型卡片上会显示原因。
 
+### 权重下载与激活门槛
+
+「准备」= 装 python 依赖 + 下载权重，下载过程有进度：worker 逐文件上报
+`bytes / total_bytes / files_done / files_total`，Rust 侧聚合成 `/api/models` 里每个模型的
+`weights` 字段，三端（Web / NSGo 桌面壳 / CLI）都能看到进度条或百分比。
+
+**权重没下完不能激活**。激活只做「加载」，不再偷偷触发下载：
+
+- `weights.state`：`missing`（没开始）· `downloading`（进行中）· `partial`（下了一半）· `ready`（可以激活）。
+- 判定「下完」只认 `$TTS_HOME/models/state/<id>/ready.json`（准备成功时写入，`repo` 与缓存目录要对得上）；
+  只看缓存目录存在会在下载中断时误判，之前就是这么踩的。
+- 未就绪时 `POST /api/models/{id}/activate` 返回 **409**，消息里带上「已下载 1.2 GiB / 2.8 GiB（42%），
+  先点准备/继续下载」；`mock`/`edge-tts` 这类没有权重的模型直接算就绪。
+- 下载中断不用重下：huggingface_hub 的 `.incomplete` 文件会续传，UI 上按钮变成「继续下载」，
+  进度条读的还是磁盘实际字节。
+
 ### 添加新模型
 
 1. 在 `config/models.toml` 追加一条 `[[models]]`（id / name / engine / repo / extras / voices）。
@@ -202,6 +218,7 @@ $TTS_HOME/
 ├── venv/                 # 内置 Python 环境
 ├── python/               # 从二进制里解包出来的 worker 源码
 ├── models/               # 模型权重（可配 HF_HOME 指向别处）
+│   └── state/<id>/ready.json  # 权重下载完成标记，没有它不许激活
 ├── cache/{hf,out}/       # HF 缓存、合成结果
 ├── logs/                 # 运行日志
 └── config/models.toml    # 用户模型清单（可选）
@@ -209,7 +226,7 @@ $TTS_HOME/
 
 相关环境变量：`TTS_HOME`、`TTS_PORT`、`TTS_MODELS_FILE`、`TTS_PYTHON`、
 `HF_ENDPOINT`、`HF_HOME`、`HF_HUB_CACHE`、`TTS_HF_OFFLINE`、
-`TTS_PBS_MIRROR`、`TTS_PBS_TAG`、`GITHUB_TOKEN`。
+`TTS_PBS_MIRROR`、`TTS_PBS_TAG`、`GITHUB_TOKEN`、`TTS_NO_PREWARM`（跳过启动时的 Hub 预热探测）。
 
 ## Python 版本管理
 
@@ -263,14 +280,15 @@ just desktop-check    # go vet + 无头 UI 测试（nsgotest 真实布局）
 | `TTS_NO_SPAWN` | 只连不拉：不自动启动后端（测试用） |
 | `TTS_NO_PLAY` | 不真正调用系统播放器（测试用） |
 | `TTS_GO` | justfile 里用的 go 可执行文件 |
+| `TTS_NO_PREWARM` | 跳过启动时的 Hub 预热探测（离线/测试） |
 
-界面四页：**模型**（准备 / 激活 / 停用、状态与 Hub 探测）、**合成**（选模型音色、语速、试听）、
+界面四页：**模型**（准备 / 激活 / 停用、权重下载进度条、状态与 Hub 探测）、**合成**（选模型音色、语速、试听）、
 **Python 环境**（解释器清单、应用内下载、重建 venv）、**日志**（SSE 进度，2 秒刷新）。
 测试分三层，默认都跑无头 UI（`nsgotest`）：
 
 | 命令 | 覆盖 |
 | --- | --- |
-| `go test ./...` | 假后端 + 真实交互（列表 / 激活 / 合成 / 解释器页） |
+| `go test ./...` | 假后端 + 真实交互（列表 / 权重门禁 / 激活 / 合成 / 解释器页） |
 | `TTS_API_PROBE=http://127.0.0.1:8848 go test -run TestReal ./...` | 真实后端契约 + 真实数据渲染 |
 | `TTS_SPAWN_PROBE=1 go test -run TestSpawnRealBackend ./...` | 连不上时自动拉起 `tts-server` 的进程管理 |
 
@@ -279,5 +297,6 @@ just desktop-check    # go vet + 无头 UI 测试（nsgotest 真实布局）
 - `BreezeTTS-2` 的推理签名依赖仓库实际结构；本仓库实现了通用多策略探测，若该仓库使用自定义推理脚本，需要按需补一个引擎。
 - `hf` extras 会拉起 `torch`，首次安装体积较大（建议先 `just env-model mock` 验证链路）。
 - 中文表格在等宽终端里可能对不齐（CJK 宽度问题），不影响功能。
+- 主动取消下载还没有实现：中途关掉应用，下次「继续下载」会从 `.incomplete` 断点续传。
 - 桌面壳需要 Go 1.25+；首次 `just desktop` 会下载 NSGo 依赖（`purego` 等，几 MB）。
 - 桌面壳的试听走系统播放器（Windows `Media.SoundPlayer`，只支持 wav，正好是 worker 的输出格式）。

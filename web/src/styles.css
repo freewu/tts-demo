@@ -221,6 +221,65 @@ code {
   color: var(--warn);
 }
 
+/* 权重下载进度：一条细条 + 一行说明 */
+.weights {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.weights-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.weights .ok {
+  color: var(--ok);
+}
+
+.weights .hint {
+  margin: 0;
+}
+
+.bar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.bar span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 0.35s ease;
+}
+
+/* 进行中：条纹跑马灯，体积未知时也有反馈 */
+.bar-live span {
+  background: linear-gradient(
+    90deg,
+    var(--accent) 0%,
+    var(--accent) 60%,
+    color-mix(in srgb, var(--accent) 55%, #fff) 100%
+  );
+  background-size: 200% 100%;
+  animation: bar-sweep 1.4s linear infinite;
+}
+
+@keyframes bar-sweep {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
 .card-foot {
   display: flex;
   align-items: center;

@@ -43,11 +43,44 @@ type ModelSpec struct {
 
 // ModelRuntime 是 worker 的实时状态：idle | preparing | ready | running | error。
 type ModelRuntime struct {
-	State     string   `json:"state"`
-	Message   *string  `json:"message"`
-	UpdatedAt uint64   `json:"updated_at"`
-	Voices    []string `json:"voices"`
+	State     string         `json:"state"`
+	Message   *string        `json:"message"`
+	UpdatedAt uint64         `json:"updated_at"`
+	Voices    []string       `json:"voices"`
+	Progress  *ProgressState `json:"progress"`
 }
+
+// ProgressBytes 是带字节数的进度细节。
+type ProgressBytes struct {
+	Done       uint64 `json:"done"`
+	Total      uint64 `json:"total"`
+	FilesDone  uint32 `json:"files_done"`
+	FilesTotal uint32 `json:"files_total"`
+}
+
+// ProgressState 是 worker 上报的实时进度（下载 / 加载）。
+type ProgressState struct {
+	Stage     string         `json:"stage"`
+	Percent   *float64       `json:"percent"`
+	Message   *string        `json:"message"`
+	Bytes     *ProgressBytes `json:"bytes"`
+	UpdatedAt uint64         `json:"updated_at"`
+}
+
+// WeightsStatus 是权重下载状态（决定能不能激活）。
+type WeightsStatus struct {
+	State           string   `json:"state"` // missing | partial | downloading | ready
+	DownloadedBytes uint64   `json:"downloaded_bytes"`
+	TotalBytes      uint64   `json:"total_bytes"`
+	FilesDone       uint32   `json:"files_done"`
+	FilesTotal      uint32   `json:"files_total"`
+	Percent         *float64 `json:"percent"`
+	Message         *string  `json:"message"`
+	UpdatedAt       uint64   `json:"updated_at"`
+}
+
+// Ready 表示权重已下完，可以激活。
+func (w WeightsStatus) Ready() bool { return w.State == "ready" }
 
 // RepoFile 是 Hub 上的一个文件。
 type RepoFile struct {
@@ -77,11 +110,12 @@ type HubInfo struct {
 // ModelInfo 是 /api/models 的一条记录。
 type ModelInfo struct {
 	ModelSpec
-	Runtime       ModelRuntime `json:"runtime"`
-	Active        bool         `json:"active"`
-	Installed     bool         `json:"installed"`
-	WeightsCached bool         `json:"weights_cached"`
-	Hub           *HubInfo     `json:"hub"`
+	Runtime       ModelRuntime  `json:"runtime"`
+	Active        bool          `json:"active"`
+	Installed     bool          `json:"installed"`
+	WeightsCached bool          `json:"weights_cached"`
+	Weights       WeightsStatus `json:"weights"`
+	Hub           *HubInfo      `json:"hub"`
 }
 
 // EnvStatus 是 python 虚拟环境的状态。
@@ -135,15 +169,16 @@ type SynthResult struct {
 
 // Event 是日志/进度事件，只有日志字段用得上。
 type Event struct {
-	Type    string  `json:"type"`
-	Ts      uint64  `json:"ts"`
-	Source  string  `json:"source"`
-	Level   string  `json:"level"`
-	Message string  `json:"message"`
-	Model   string  `json:"model"`
-	State   string  `json:"state"`
-	Stage   string  `json:"stage"`
-	Percent float64 `json:"percent"`
+	Type    string         `json:"type"`
+	Ts      uint64         `json:"ts"`
+	Source  string         `json:"source"`
+	Level   string         `json:"level"`
+	Message string         `json:"message"`
+	Model   string         `json:"model"`
+	State   string         `json:"state"`
+	Stage   string         `json:"stage"`
+	Percent *float64       `json:"percent"`
+	Bytes   *ProgressBytes `json:"bytes"`
 }
 
 // ------------------------------------------------------------------ 客户端

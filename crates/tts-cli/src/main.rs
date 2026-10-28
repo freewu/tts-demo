@@ -127,8 +127,8 @@ async fn main() -> Result<()> {
         Command::List { refresh } => {
             let models = core.models(refresh).await;
             println!(
-                "{:<18} {:<16} {:<10} {:<28} 状态",
-                "ID", "名称", "引擎", "仓库"
+                "{:<18} {:<16} {:<10} {:<28} {:<12} 权重",
+                "ID", "名称", "引擎", "仓库", "状态"
             );
             for m in models {
                 let state = if m.active {
@@ -136,8 +136,10 @@ async fn main() -> Result<()> {
                 } else {
                     m.runtime.state.clone()
                 };
+                // 权重一列直接写进度，CLI 里也能看出下载到哪了
+                let weights = weights_cell(&m.weights);
                 println!(
-                    "{:<18} {:<16} {:<10} {:<28} {}",
+                    "{:<18} {:<16} {:<10} {:<28} {:<12} {}",
                     m.spec.id,
                     m.spec.name,
                     m.spec.engine,
@@ -146,7 +148,8 @@ async fn main() -> Result<()> {
                     } else {
                         &m.spec.repo
                     },
-                    state
+                    state,
+                    weights
                 );
             }
         }
@@ -301,6 +304,26 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// 「权重」这一列：就绪 / 无需权重 / 未下载 / 1.2 GiB / 2.8 GiB (42%)。
+fn weights_cell(w: &tts_core::core::WeightsStatus) -> String {
+    let human = tts_core::core::human_bytes;
+    match w.state.as_str() {
+        "ready" if w.downloaded_bytes == 0 => "无需权重".to_string(),
+        "ready" => format!("就绪 {}", human(w.downloaded_bytes)),
+        "missing" if w.total_bytes == 0 => "未下载".to_string(),
+        _ => {
+            let mut text = human(w.downloaded_bytes);
+            if w.total_bytes > 0 {
+                text.push_str(&format!(" / {}", human(w.total_bytes)));
+            }
+            if let Some(percent) = w.percent {
+                text.push_str(&format!(" ({percent:.0}%)"));
+            }
+            text
+        }
+    }
+}
+
 fn spawn_log_printer(core: Arc<Core>) {
     let mut rx = core.events.subscribe();
     tokio::spawn(async move {
@@ -317,12 +340,26 @@ fn spawn_log_printer(core: Arc<Core>) {
                     stage,
                     percent,
                     message,
+                    bytes,
                     ..
-                } => eprintln!(
-                    "[{source}/{stage}] {}{}",
-                    percent.map(|p| format!("{p:.0}% ")).unwrap_or_default(),
-                    message
-                ),
+                } => {
+                    let amount = bytes
+                        .map(|b| match b.total {
+                            0 => format!("{} ", tts_core::core::human_bytes(b.done)),
+                            total => format!(
+                                "{} / {} ",
+                                tts_core::core::human_bytes(b.done),
+                                tts_core::core::human_bytes(total)
+                            ),
+                        })
+                        .unwrap_or_default();
+                    eprintln!(
+                        "[{source}/{stage}] {}{}{}",
+                        amount,
+                        percent.map(|p| format!("{p:.0}% ")).unwrap_or_default(),
+                        message
+                    );
+                }
                 Event::Status {
                     model,
                     state,

@@ -95,6 +95,16 @@ impl Paths {
         self.models_dir().join("hub")
     }
 
+    /// 每个模型的元数据目录（下载完成标记等），与权重缓存分开。
+    pub fn model_state_dir(&self, model_id: &str) -> PathBuf {
+        self.models_dir().join("state").join(model_id)
+    }
+
+    /// 权重下载完成的标记文件：只有它的存在才能激活模型。
+    pub fn model_ready_marker(&self, model_id: &str) -> PathBuf {
+        self.model_state_dir(model_id).join("ready.json")
+    }
+
     pub fn out_dir(&self) -> PathBuf {
         self.root.join("cache").join("out")
     }

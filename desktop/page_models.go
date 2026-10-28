@@ -49,9 +49,26 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 	}
 
 	id := item().ID
+	weights := func() WeightsStatus { return item().Weights }
+	downloading := func() bool { return weights().State == "downloading" }
+
 	actions := []core.Node{
-		u.button(fixed("准备"), buttonQuiet, anyBusy, func() { u.prepareModel(id) }, "prepare-"+id),
-		u.button(fixed("激活"), buttonPrimary, anyBusy, func() { u.activateModel(id) }, "activate-"+id),
+		u.button(func() string {
+			switch weights().State {
+			case "downloading":
+				return "下载中…"
+			case "ready":
+				return "重新准备"
+			case "partial":
+				return "继续下载"
+			default:
+				return "准备"
+			}
+		}, buttonQuiet, func() bool { return anyBusy() || downloading() }, func() { u.prepareModel(id) }, "prepare-"+id),
+		u.button(fixed("激活"), buttonPrimary, func() bool {
+			// 权重没下完就不让点：激活只做「加载」，下载走准备
+			return anyBusy() || !weights().Ready()
+		}, func() { u.activateModel(id) }, "activate-"+id),
 		u.button(fixed("停用"), buttonQuiet, func() bool { return u.data().busy != "" || !item().Active }, func() { u.deactivateModel(id) }, "deactivate-"+id),
 	}
 
@@ -84,14 +101,45 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 			u.kv("语言", func() string { return joinOr(item().Languages, "—") }),
 			u.kv("音色", func() string { return fmt.Sprintf("%d 个 · %d Hz", len(item().Voices), item().SampleRate) }),
 			u.kv("依赖", func() string { return joinOr(item().Extras, "无额外依赖") }),
+			u.kv("权重", func() string { return u.weightsText(weights()) }),
+			core.Show{
+				When: func() bool {
+					w := weights()
+					return w.State == "downloading" || w.State == "partial"
+				},
+				Then: func(*core.Scope) core.Node {
+					w := weights()
+					return core.View{
+						Style: core.Style{Gap: 4, Padding: core.Edges{Top: 2}},
+						Children: []core.Node{
+							u.progressBar(w.Percent),
+							u.muted(func() string {
+								if w.Message != nil && *w.Message != "" {
+									return *w.Message
+								}
+								if w.State == "partial" {
+									return "下载没完成，点「继续下载」从断点接着下（已下载的不会重复下）。"
+								}
+								return "正在下载权重…"
+							}, 11),
+						},
+					}
+				},
+			},
+			core.Show{
+				When: func() bool { return weights().State == "missing" },
+				Then: func(*core.Scope) core.Node {
+					return u.muted(fixed("权重还没下载，点「准备」会先装依赖再下载；下完才能激活。"), 11)
+				},
+			},
 			u.kv("状态", func() string {
 				m := item()
 				parts := []string{}
 				if m.Runtime.Message != nil && *m.Runtime.Message != "" {
 					parts = append(parts, *m.Runtime.Message)
 				}
-				if m.WeightsCached {
-					parts = append(parts, "权重已缓存")
+				if m.Weights.Ready() {
+					parts = append(parts, "权重就绪")
 				}
 				if m.Installed {
 					parts = append(parts, "依赖已安装")
