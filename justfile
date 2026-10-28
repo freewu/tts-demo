@@ -1,4 +1,4 @@
-# TTS Manager —— Rust(axum/gpui) + React + 内置 Python 环境
+# TTS Manager —— Rust(axum) 后端 + NSGo(Go) 原生桌面 + React Web + 内置 Python 环境
 #
 # 跨平台：Windows 用 cmd，其余用 bash（不依赖 cygpath / Git Bash）。
 # 需要 bash 逻辑的配方都收敛到 scripts/*.py，Windows 下无额外依赖。
@@ -13,8 +13,10 @@ set dotenv-load := true
 WEB := "web"
 PORT := env("TTS_PORT", "8848")
 API := "http://127.0.0.1:" + PORT
-DESKTOP_MANIFEST := "crates/tts-desktop/Cargo.toml"
 PY := env("TTS_PY", if os() == "windows" { "python" } else { "python3" })
+GO := env("TTS_GO", "go")
+DESKTOP_BIN := if os() == "windows" { "tts-manager-desktop.exe" } else { "tts-manager-desktop" }
+DESKTOP_LDFLAGS := if os() == "windows" { "-s -w -H=windowsgui" } else { "-s -w" }
 
 # ---------------------------------------------------------------- 默认
 
@@ -59,7 +61,7 @@ dev *ARGS:
 server *ARGS:
     cargo run -p tts-server -- --port {{PORT}} {{ARGS}}
 
-# 只跑前端（自动代理到 {{API}}）
+# 只跑前端（Vite 代理到 TTS_PORT）
 web-dev:
     cd {{WEB}} && npm run dev
 
@@ -67,13 +69,17 @@ web-dev:
 web-build:
     cd {{WEB}} && npm run build
 
-# gpui 桌面壳（首次会克隆并编译 zed 的 gpui，比较慢）
-desktop *ARGS:
-    cargo run --manifest-path {{DESKTOP_MANIFEST}} --features gpui -- {{ARGS}}
+# NSGo 原生桌面壳（Go）：先构建后端，再开窗口
+desktop: build
+    cd desktop && {{GO}} run .
 
-# 桌面壳 release + 前端产物
-desktop-build: web-build
-    cargo build --release --manifest-path {{DESKTOP_MANIFEST}} --features gpui
+# 打包桌面壳到 target/（自带后端探测，可用 TTS_SERVER 指定）
+desktop-build: build
+    cd desktop && {{GO}} build -trimpath -ldflags "{{DESKTOP_LDFLAGS}}" -o ../target/{{DESKTOP_BIN}} .
+
+# 桌面壳静态检查 + UI 测试（nsgotest 无头跑真实布局）
+desktop-check:
+    cd desktop && {{GO}} vet ./... && {{GO}} test ./...
 
 # ---------------------------------------------------------------- 模型
 
@@ -154,7 +160,7 @@ web-check:
     cd {{WEB}} && npx tsc --noEmit
 
 # 全量检查
-check: fmt web-check test
+check: fmt web-check test desktop-check
     cargo clippy --workspace --all-targets -- -D warnings
 
 # ---------------------------------------------------------------- 发布
@@ -163,8 +169,8 @@ check: fmt web-check test
 build: web-build
     cargo build --release --workspace
 
-# 打包到 dist/
-package: build
+# 打包到 dist/（含桌面壳）
+package: build desktop-build
     {{PY}} scripts/package.py
 
 # ---------------------------------------------------------------- 清理

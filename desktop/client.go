@@ -1,0 +1,217 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// ------------------------------------------------------------------ API 类型
+//
+// 与 tts-server 的 JSON 保持一一对应（crates/tts-server/src/api.rs）。
+
+// Voice 是模型声明的一个音色。
+type Voice struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Language string `json:"language"`
+}
+
+// ModelSpec 是 config/models.toml 里的一条模型定义（服务端 flatten 展开）。
+type ModelSpec struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Engine      string   `json:"engine"`
+	Repo        string   `json:"repo"`
+	Description string   `json:"description"`
+	Languages   []string `json:"languages"`
+	Voices      []Voice  `json:"voices"`
+	SampleRate  uint32   `json:"sample_rate"`
+	Extras      []string `json:"extras"`
+	RequiresGPU bool     `json:"requires_gpu"`
+	SizeHint    string   `json:"size_hint"`
+	Tags        []string `json:"tags"`
+	Featured    bool     `json:"featured"`
+	Probe       bool     `json:"probe"`
+}
+
+// ModelRuntime 是 worker 的实时状态：idle | preparing | ready | running | error。
+type ModelRuntime struct {
+	State     string   `json:"state"`
+	Message   *string  `json:"message"`
+	UpdatedAt uint64   `json:"updated_at"`
+	Voices    []string `json:"voices"`
+}
+
+// RepoFile 是 Hub 上的一个文件。
+type RepoFile struct {
+	Name  string `json:"name"`
+	Bytes *uint64
+}
+
+// HubInfo 是 HuggingFace 仓库探测结果。
+type HubInfo struct {
+	Repo         string     `json:"repo"`
+	Exists       bool       `json:"exists"`
+	Reachable    bool       `json:"reachable"`
+	Endpoint     string     `json:"endpoint"`
+	PipelineTag  *string    `json:"pipeline_tag"`
+	LibraryName  *string    `json:"library_name"`
+	Tags         []string   `json:"tags"`
+	Files        []RepoFile `json:"files"`
+	TotalBytes   uint64     `json:"total_bytes"`
+	Downloads    uint64     `json:"downloads"`
+	Likes        uint64     `json:"likes"`
+	LastModified *string    `json:"last_modified"`
+	Gated        bool       `json:"gated"`
+	Private      bool       `json:"private"`
+	Error        *string    `json:"error"`
+}
+
+// ModelInfo 是 /api/models 的一条记录。
+type ModelInfo struct {
+	ModelSpec
+	Runtime       ModelRuntime `json:"runtime"`
+	Active        bool         `json:"active"`
+	Installed     bool         `json:"installed"`
+	WeightsCached bool         `json:"weights_cached"`
+	Hub           *HubInfo     `json:"hub"`
+}
+
+// EnvStatus 是 python 虚拟环境的状态。
+type EnvStatus struct {
+	Ready        bool     `json:"ready"`
+	Tool         string   `json:"tool"`
+	SystemPython *string  `json:"system_python"`
+	PythonVer    *string  `json:"python_version"`
+	VenvPython   *string  `json:"venv_python"`
+	Extras       []string `json:"extras"`
+	Modules      []string `json:"modules"`
+	BasePython   *string  `json:"base_python"`
+	VenvBase     *string  `json:"venv_base"`
+	BaseMismatch bool     `json:"base_mismatch"`
+	Message      string   `json:"message"`
+}
+
+// Interpreter 是一个可用的 python 解释器。
+type Interpreter struct {
+	ID       string `json:"id"`
+	Path     string `json:"path"`
+	Version  string `json:"version"`
+	Source   string `json:"source"`
+	Label    string `json:"label"`
+	Usable   bool   `json:"usable"`
+	Selected bool   `json:"selected"`
+}
+
+// PythonReport 是 python 管理面板的数据。
+type PythonReport struct {
+	Selected     *string           `json:"selected"`
+	Auto         *string           `json:"auto"`
+	Interpreters []Interpreter     `json:"interpreters"`
+	Managed      map[string]string `json:"managed"`
+	ManagedBytes uint64            `json:"managed_bytes"`
+	Platform     string            `json:"platform"`
+	CanDownload  bool              `json:"can_download"`
+	Recommended  []string          `json:"recommended"`
+	Message      string            `json:"message"`
+}
+
+// SynthResult 是一次合成的结果。
+type SynthResult struct {
+	Model      string  `json:"model"`
+	Voice      *string `json:"voice"`
+	AudioPath  string  `json:"audio_path"`
+	AudioURL   string  `json:"audio_url"`
+	SampleRate uint32  `json:"sample_rate"`
+	DurationMS uint64  `json:"duration_ms"`
+}
+
+// Event 是日志/进度事件，只有日志字段用得上。
+type Event struct {
+	Type    string  `json:"type"`
+	Ts      uint64  `json:"ts"`
+	Source  string  `json:"source"`
+	Level   string  `json:"level"`
+	Message string  `json:"message"`
+	Model   string  `json:"model"`
+	State   string  `json:"state"`
+	Stage   string  `json:"stage"`
+	Percent float64 `json:"percent"`
+}
+
+// ------------------------------------------------------------------ 客户端
+
+// client 是访问本地 tts-server 的最小封装。
+type client struct {
+	base string
+	hc   *http.Client
+}
+
+func newClient(base string) *client {
+	return &client{base: strings.TrimRight(base, "/"), hc: &http.Client{Timeout: 30 * time.Second}}
+}
+
+func (c *client) do(ctx context.Context, method, path string, body, out any, timeout time.Duration) error {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	reqCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(reqCtx, method, c.base+path, reader)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 400 {
+		var failure struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &failure) == nil && failure.Error != "" {
+			return errors.New(failure.Error)
+		}
+		return fmt.Errorf("%s %s -> HTTP %d", method, path, resp.StatusCode)
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("解析响应失败: %w", err)
+	}
+	return nil
+}
+
+// ping 判断后端是否已经起来。
+func (c *client) ping(ctx context.Context) bool {
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	err := c.do(ctx, http.MethodGet, "/api/health", nil, &out, 2*time.Second)
+	return err == nil && out.OK
+}

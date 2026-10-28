@@ -7,10 +7,28 @@ tts-server (Rust, axum)
 ├── Core 在内存中持有：Catalog / PythonEnv / EventBus / WorkerRegistry
 ├── 一个 worker 子进程 = 一个已激活的模型（同一时刻最多一个 active）
 │   └── stdin/stdout = JSONL 协议，stderr = 日志
-└── 前端（React）通过 HTTP + SSE 交互
+├── 前端（React）通过 HTTP + SSE 交互
+└── NSGo 桌面壳（desktop/，Go）作为另一种客户端走同一套 API
 ```
 
 切换模型的语义：`activate(B)` = 释放 A 的 worker → （需要时）ensure 依赖 → 起 B 的 worker → `{"cmd":"load"}`。
+
+## 桌面壳（desktop/，NSGo + Go）
+
+```
+main.go      nsgo.Run(Root)；退出时 defer stopServer()
+app.go       侧栏 + 四页路由（Dynamic 切页）；主题与窗口尺寸
+client.go    /api/* 的 Go 类型（与 api.rs 一一对应）与极简 HTTP 客户端
+store.go     store（纯数据）+ ui（信号）+ 动作：refresh / connect / prepare / synth / python*
+backend.go   后端探测与进程管理：health → 找 tts-server → 拉起 → taskkill / Kill 收树
+ui.go        视觉基线与复用件：card / chip / button / kv / input / notice
+page_*.go    模型 / 合成 / Python 环境 / 日志四个页面
+audio.go     试听：Windows Media.SoundPlayer、macOS afplay、Linux paplay/aplay/ffplay
+*_test.go    nsgotest 无头 UI 测试；TTS_API_PROBE 可选跑真实后端契约
+```
+
+状态更新只有一条路径：网络 goroutine → `Scope.Post` → 改 `store` → `rev.Set(+1)`，
+所有绑定（`ContentFunc` / `StyleFunc` / `Each` 的 items）都读 `rev`，因此不会出现并发写 UI。
 
 ## 关键模块（crates/tts-core）
 

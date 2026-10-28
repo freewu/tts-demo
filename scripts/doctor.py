@@ -37,6 +37,7 @@ def main() -> int:
     line("npm", run(["npm", "-v"]))
     line("python", run([sys.executable, "-V"]))
     line("uv", run(["uv", "--version"]))
+    line("go", run(["go", "version"]))
 
     print("\n  可选工具")
     for tool in ("just", "git", "curl"):
@@ -44,14 +45,15 @@ def main() -> int:
 
     print("\n  目录")
     for rel in ("Cargo.toml", "justfile", "web/package.json", "web/node_modules",
-                "web/dist", ".runtime", "config/models.toml"):
+                "web/dist", ".runtime", "config/models.toml", "desktop/go.mod"):
         path = ROOT / rel
         line(rel, "存在" if path.exists() else "缺失")
 
     env_home = os.environ.get("TTS_HOME")
     line("TTS_HOME", env_home or "（未设置，使用系统数据目录）")
     line("HF_ENDPOINT", os.environ.get("HF_ENDPOINT") or "（默认 huggingface.co）")
-    print("\n  提示：缺少 python 环境时运行 `just env`；缺少前端依赖时运行 `just web-install`。")
+    print("\n  提示：缺少 python 环境时运行 `just env`；缺少前端依赖时运行 `just web-install`；")
+    print("        桌面壳需要 Go 1.25+（`just desktop` 会自己拉 NSGo 依赖）。")
     return 0
 
 

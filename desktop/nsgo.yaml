@@ -1,0 +1,14 @@
+# NSGo 桌面壳：`go tool nsgo dev` / `go tool nsgo build` 读取该文件。
+name: TTS Manager
+id: dev.bluefrog.tts-manager
+version: 0.1.0
+window: { width: 1180, height: 820 }
+
+dev:
+  target: native # native | web | ios | ios_simulator | android
+  hot_reload: false
+  fps: false
+
+build:
+  output: dist
+  targets: [windows_x64, macos_arm64, linux_x64]

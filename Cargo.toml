@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-# tts-desktop 故意不在 workspace 里：它的 gpui 依赖来自 zed 仓库，
-# 体积大且需要系统图形库，想构建桌面壳请用 `just desktop`（单独 workspace）。
+# 桌面壳不在这个 workspace 里：它是 Go + NSGo 写的（见 desktop/），
+# 构建用 `just desktop` / `just desktop-build`，这里只留后端与 CLI。
 members = [
     "crates/tts-core",
     "crates/tts-server",

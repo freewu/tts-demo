@@ -1,6 +1,6 @@
 # TTS Manager
 
-一个可切换 TTS 模型的本地管理器：**Rust（axum + 可选 gpui 桌面壳）+ React 前端 + 内置 Python 运行时 + justfile**。
+一个可切换 TTS 模型的本地管理器：**Rust（axum 服务端）+ NSGo（Go 原生桌面壳）+ React 前端 + 内置 Python 运行时 + justfile**。
 
 - 一个 UI 里列出所有已注册的 TTS 模型，点一下就能「准备 / 切换 / 卸载」。
 - 每个模型的 Python 依赖装在**项目自带的 venv** 里，不污染系统的 Python。
@@ -13,7 +13,7 @@
 │ (Vite)      │              │ tts-server   │                 │ (每模型一个进程) │
 └─────────────┘              └──────────────┘                 └────────────────┘
         ▲                            ▲                                  │
-        └── gpui 桌面壳内嵌同一份资源 ─┘                         内置 venv + HF 缓存
+        └── NSGo 桌面壳（Go）走同一套 API ┘                         内置 venv + HF 缓存
 ```
 
 ## 技术栈
@@ -21,7 +21,7 @@
 | 层 | 选型 |
 | --- | --- |
 | 服务端 | Rust 2021（MSRV 1.85）+ `axum` + `tokio` + `rust-embed` |
-| 桌面壳 | `gpui`（可选 feature，[zed](https://github.com/zed-industries/zed) 的 UI 框架） |
+| 桌面壳 | Go + [NSGo](https://oneo-me.github.io/nsgo/)（Native UI，Go 版 Native Shell） |
 | 前端 | React 18 + TypeScript + Vite |
 | 运行时 | Python（uv 优先，回退 `venv` + `pip`），每模型可装不同 extras |
 | 任务编排 | `justfile` |
@@ -36,8 +36,8 @@
 ├── crates/
 │   ├── tts-core/               # 模型清单、Python 环境、worker 进程、HF 探测、事件总线
 │   ├── tts-server/             # axum HTTP + SSE + 静态资源托管
-│   ├── tts-cli/                # `tts` 命令行
-│   └── tts-desktop/            # gpui 桌面壳（独立 crate，默认不参与 workspace 构建）
+│   └── tts-cli/                # `tts` 命令行
+├── desktop/                    # NSGo 原生桌面壳（独立 Go module，自带后端探测）
 ├── scripts/                    # 跨平台脚本：dev / package / clean / doctor
 ├── python/                     # 内置 worker 源码（RustEmbed 打进二进制）
 │   └── tts_worker/
@@ -49,7 +49,8 @@
 
 ## 快速开始
 
-前置：Rust（`rustup`）、Node 18+、Python 3.10+、[`just`](https://github.com/casey/just)。
+前置：Rust（`rustup`）、Node 18+、Python 3.10+、[`just`](https://github.com/casey/just)；
+桌面壳额外需要 Go 1.25+（不想用桌面壳可以不装）。
 
 ```bash
 just doctor       # 先自检 rust / node / python / 目录
@@ -107,8 +108,8 @@ just activate breeze-tts-2
 just deactivate breeze-tts-2
 just say "文本" breeze-tts-2 <voice> 1.0 out.wav
 just probe           # 探测 HF 仓库结构
-just desktop         # gpui 桌面壳（首次编译较慢）
-just check           # fmt + 测试 + clippy -D warnings
+just desktop         # NSGo 原生桌面壳（会自动构建后端）
+just check           # fmt + clippy + Rust/前端/桌面壳测试
 ```
 
 ## 模型
@@ -240,21 +241,43 @@ just python-use-system           # 回到系统 python
 just python-remove 3.12.16       # 删除内置版本
 ```
 
-## 桌面壳（gpui）
+## 桌面壳（NSGo / Go）
 
-`crates/tts-desktop` 是独立的 crate（默认基座不装 gpui，避免 workspace 被 zed 的重依赖拖慢）。
-gpui 来自 zed 仓库，第一次构建需要克隆 zed 源码并编译大量依赖，耗时可能十几分钟：
+`desktop/` 是一个独立的 Go module，UI 用 [NSGo](https://oneo-me.github.io/nsgo/) 直接画原生控件，
+业务逻辑**完全复用** Rust 的 `tts-server`（同一套 HTTP/SSE API，不重复实现模型与 venv 管理）：
 
 ```bash
-just desktop          # cargo run --features gpui
-just desktop-build    # release 版本
+just desktop          # 构建后端 + go run（会自己拉起 tts-server）
+just desktop-build    # 打包到 target/tts-manager-desktop(.exe)
+just desktop-check    # go vet + 无头 UI 测试（nsgotest 真实布局）
 ```
 
-壳内部起一个本地 HTTP 服务（默认 `127.0.0.1:8848`）并加载 `web/dist`，与浏览器版共用同一套后端。
+启动顺序：先 `GET /api/health`；已经在跑（例如 `just dev`）就直接连，否则在
+`target/release` / `target/debug` / 同目录 / `PATH` 里找 `tts-server` 并拉起，
+退出时连它的 python worker 一起收掉。可用环境变量覆盖：
+
+| 变量 | 作用 |
+| --- | --- |
+| `TTS_API` | 直连指定后端，例如 `http://127.0.0.1:8848` |
+| `TTS_SERVER` | 指定 `tts-server` 可执行文件路径 |
+| `TTS_NO_SPAWN` | 只连不拉：不自动启动后端（测试用） |
+| `TTS_NO_PLAY` | 不真正调用系统播放器（测试用） |
+| `TTS_GO` | justfile 里用的 go 可执行文件 |
+
+界面四页：**模型**（准备 / 激活 / 停用、状态与 Hub 探测）、**合成**（选模型音色、语速、试听）、
+**Python 环境**（解释器清单、应用内下载、重建 venv）、**日志**（SSE 进度，2 秒刷新）。
+测试分三层，默认都跑无头 UI（`nsgotest`）：
+
+| 命令 | 覆盖 |
+| --- | --- |
+| `go test ./...` | 假后端 + 真实交互（列表 / 激活 / 合成 / 解释器页） |
+| `TTS_API_PROBE=http://127.0.0.1:8848 go test -run TestReal ./...` | 真实后端契约 + 真实数据渲染 |
+| `TTS_SPAWN_PROBE=1 go test -run TestSpawnRealBackend ./...` | 连不上时自动拉起 `tts-server` 的进程管理 |
 
 ## 已知限制
 
 - `BreezeTTS-2` 的推理签名依赖仓库实际结构；本仓库实现了通用多策略探测，若该仓库使用自定义推理脚本，需要按需补一个引擎。
 - `hf` extras 会拉起 `torch`，首次安装体积较大（建议先 `just env-model mock` 验证链路）。
 - 中文表格在等宽终端里可能对不齐（CJK 宽度问题），不影响功能。
-- 桌面壳首次编译会拉 gpui，耗时较长，且需要系统图形栈依赖。
+- 桌面壳需要 Go 1.25+；首次 `just desktop` 会下载 NSGo 依赖（`purego` 等，几 MB）。
+- 桌面壳的试听走系统播放器（Windows `Media.SoundPlayer`，只支持 wav，正好是 worker 的输出格式）。

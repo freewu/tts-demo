@@ -33,6 +33,13 @@ def main() -> int:
     else:
         print("[package] 未找到 web/dist（先运行 `just web-build`）", file=sys.stderr)
 
+    # 桌面壳是独立构建的（go build，见 justfile desktop-build），有就一起带上。
+    desktop = release / f"tts-manager-desktop{exe}"
+    if desktop.exists():
+        shutil.copy2(desktop, DIST / f"tts-manager-desktop{exe}")
+    else:
+        print("[package] 未找到 tts-manager-desktop（先运行 `just desktop-build`）", file=sys.stderr)
+
     shutil.copy2(ROOT / "config" / "models.toml", DIST / "models.toml")
     for extra in ("README.md", ".env.example"):
         src = ROOT / extra

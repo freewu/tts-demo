@@ -1,8 +1,9 @@
 /target
 **/target
-crates/tts-desktop/Cargo.lock
 node_modules/
 web/dist/
+desktop/dist/
+desktop/*.test
 dist/
 web/.vite/
 .runtime/
@@ -14,3 +15,5 @@ python/**/*.egg-info/
 python/.venv/
 .env
 .env.local
+desktop/desktop.exe
+desktop/tts-manager-desktop*

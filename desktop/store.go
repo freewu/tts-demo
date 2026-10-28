@@ -1,0 +1,442 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"sync/atomic"
+	"time"
+
+	"github.com/oneo-me/nsgo/core"
+)
+
+// logLine 是日志列表的一行；key 让 Each 能复用行。
+type logLine struct {
+	key     string
+	at      time.Time
+	level   string
+	source  string
+	message string
+}
+
+// store 是 UI 的全部数据。只在引擎 goroutine 上读写：
+// 其它 goroutine 通过 ui.post / core.Scope.Post 回到引擎再改。
+type store struct {
+	models    []ModelInfo
+	env       EnvStatus
+	py        *PythonReport
+	versions  []string
+	logs      []logLine
+	result    *SynthResult
+	connected bool
+	status    string
+	connErr   string
+	busy      string
+	notice    string
+	err       string
+}
+
+// ui 把信号、数据和动作绑在一起。
+type ui struct {
+	cx    *core.Scope
+	ctx   context.Context
+	cl    *client
+	st    *store
+	rev   *core.Signal[int]
+	page  *core.Signal[string]
+	model *core.Signal[string]
+	draft *core.Signal[string]
+	voice *core.Signal[string]
+	speed *core.Signal[float32]
+	ver   *core.Signal[string]
+
+	refreshing atomic.Bool
+}
+
+func newUI(cx *core.Scope) *ui {
+	u := &ui{
+		cx:    cx,
+		ctx:   cx.Context(),
+		cl:    newClient(apiBase()),
+		st:    &store{status: "正在启动…"},
+		rev:   core.NewSignal(cx, 0),
+		page:  core.NewSignal(cx, "models"),
+		model: core.NewSignal(cx, ""),
+		draft: core.NewSignal(cx, ""),
+		voice: core.NewSignal(cx, ""),
+		speed: core.NewSignal(cx, float32(1)),
+		ver:   core.NewSignal(cx, ""),
+	}
+	cx.Cleanup(stopServer)
+	return u
+}
+
+// data 读取时可让当前绑定跟着 rev 一起更新。
+func (u *ui) data() *store {
+	u.rev.Get()
+	return u.st
+}
+
+// bump 触发所有绑定重新求值。
+func (u *ui) bump() { u.rev.Set(u.rev.Get() + 1) }
+
+// post 把一次数据修改送回引擎 goroutine。
+func (u *ui) post(fn func()) {
+	u.cx.Post(func() {
+		if u.ctx.Err() != nil {
+			return
+		}
+		fn()
+		u.bump()
+	})
+}
+
+// ---------------------------------------------------------------- 拉取数据
+
+func (u *ui) refresh() {
+	if !u.refreshing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer u.refreshing.Store(false)
+		ctx, cancel := context.WithTimeout(u.ctx, 25*time.Second)
+		defer cancel()
+		var res struct {
+			Models []ModelInfo `json:"models"`
+			Env    EnvStatus   `json:"env"`
+			Active *string     `json:"active"`
+		}
+		err := u.cl.do(ctx, http.MethodGet, "/api/models", nil, &res, 20*time.Second)
+		var logs struct {
+			Events []Event `json:"events"`
+		}
+		_ = u.cl.do(ctx, http.MethodGet, "/api/logs?limit=400", nil, &logs, 10*time.Second)
+		u.post(func() {
+			if err != nil {
+				u.st.connected = false
+				u.st.status = "后端未连接"
+				u.st.connErr = err.Error()
+				return
+			}
+			u.st.connected = true
+			u.st.status = "后端已就绪"
+			u.st.connErr = ""
+			u.st.models = res.Models
+			u.st.env = res.Env
+			u.applyLogs(logs.Events)
+			u.pickModel(res.Active)
+		})
+	}()
+}
+
+// pickModel 在没选模型时选激活中的、否则第一个。
+func (u *ui) pickModel(active *string) {
+	if u.model.Get() != "" {
+		return
+	}
+	if active != nil {
+		u.model.Set(*active)
+		return
+	}
+	for _, m := range u.st.models {
+		if m.Featured {
+			u.model.Set(m.ID)
+			return
+		}
+	}
+	if len(u.st.models) > 0 {
+		u.model.Set(u.st.models[0].ID)
+	}
+}
+
+func (u *ui) applyLogs(events []Event) {
+	lines := make([]logLine, 0, len(events))
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
+		if ev.Type != "log" && ev.Type != "progress" && ev.Type != "status" && ev.Type != "env" {
+			continue
+		}
+		level := ev.Level
+		message := ev.Message
+		source := ev.Source
+		switch ev.Type {
+		case "progress":
+			level = "progress"
+			source = ev.Stage
+		case "status":
+			level = "status"
+			source = ev.Model
+			message = ev.State
+			if ev.Message != "" {
+				message += " · " + ev.Message
+			}
+		case "env":
+			level = "env"
+			source = "python"
+			message = ev.State + " · " + ev.Message
+		}
+		if level == "" {
+			level = "info"
+		}
+		lines = append(lines, logLine{
+			key:     fmt.Sprintf("%d-%d", ev.Ts, i),
+			at:      time.UnixMilli(int64(ev.Ts)),
+			level:   level,
+			source:  source,
+			message: message,
+		})
+	}
+	u.st.logs = lines
+}
+
+// refreshPython 拉取解释器清单。
+func (u *ui) refreshPython(refresh bool) {
+	path := "/api/python"
+	if refresh {
+		path += "?refresh=true"
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(u.ctx, 60*time.Second)
+		defer cancel()
+		var res struct {
+			Report PythonReport `json:"report"`
+			Env    EnvStatus    `json:"env"`
+		}
+		err := u.cl.do(ctx, http.MethodGet, path, nil, &res, 55*time.Second)
+		u.post(func() {
+			if err != nil {
+				u.st.err = err.Error()
+				return
+			}
+			report := res.Report
+			u.st.py = &report
+			u.st.env = res.Env
+		})
+	}()
+}
+
+// fetchVersions 查询可下载的 CPython 版本。
+func (u *ui) fetchVersions() {
+	u.post(func() {
+		u.st.notice = "正在查询可下载版本…"
+		u.st.err = ""
+	})
+	go func() {
+		ctx, cancel := context.WithTimeout(u.ctx, 60*time.Second)
+		defer cancel()
+		var res struct {
+			OK       bool     `json:"ok"`
+			Versions []string `json:"versions"`
+			Error    string   `json:"error"`
+		}
+		err := u.cl.do(ctx, http.MethodGet, "/api/python/versions", nil, &res, 55*time.Second)
+		u.post(func() {
+			switch {
+			case err != nil:
+				u.st.err = err.Error()
+			case !res.OK:
+				u.st.err = res.Error
+			default:
+				u.st.versions = res.Versions
+				u.st.notice = fmt.Sprintf("共 %d 个版本可下载", len(res.Versions))
+			}
+		})
+	}()
+}
+
+// ---------------------------------------------------------------- 动作
+
+// action 跑一个会改服务端状态的请求，期间把按钮置灰。
+func (u *ui) action(busy string, fn func(ctx context.Context) (string, error)) {
+	u.post(func() {
+		u.st.busy = busy
+		u.st.err = ""
+		u.st.notice = ""
+	})
+	go func() {
+		ctx, cancel := context.WithTimeout(u.ctx, 30*time.Minute)
+		defer cancel()
+		msg, err := fn(ctx)
+		u.post(func() {
+			u.st.busy = ""
+			if err != nil {
+				u.st.err = err.Error()
+				return
+			}
+			if msg != "" {
+				u.st.notice = msg
+			}
+		})
+		u.refresh()
+	}()
+}
+
+func (u *ui) prepareModel(id string) {
+	u.action("准备 "+id, func(ctx context.Context) (string, error) {
+		err := u.cl.do(ctx, http.MethodPost, "/api/models/"+id+"/prepare", nil, nil, 60*time.Second)
+		return "已开始准备 " + id + "，进度见「日志」", err
+	})
+}
+
+func (u *ui) activateModel(id string) {
+	u.action("激活 "+id, func(ctx context.Context) (string, error) {
+		err := u.cl.do(ctx, http.MethodPost, "/api/models/"+id+"/activate", nil, nil, 30*time.Minute)
+		if err != nil {
+			return "", err
+		}
+		return id + " 已激活", nil
+	})
+}
+
+func (u *ui) deactivateModel(id string) {
+	u.action("停用 "+id, func(ctx context.Context) (string, error) {
+		err := u.cl.do(ctx, http.MethodPost, "/api/models/"+id+"/deactivate", nil, nil, 60*time.Second)
+		return "已停用 " + id, err
+	})
+}
+
+func (u *ui) synthesize() {
+	id, text, voice, speed := u.model.Get(), u.draft.Get(), u.voice.Get(), u.speed.Get()
+	if text == "" {
+		u.post(func() { u.st.err = "先输入要合成的文本" })
+		return
+	}
+	u.action("合成中…", func(ctx context.Context) (string, error) {
+		body := map[string]any{"model": id, "text": text, "speed": speed}
+		if voice != "" {
+			body["voice"] = voice
+		}
+		var res SynthResult
+		if err := u.cl.do(ctx, http.MethodPost, "/api/synthesize", body, &res, 10*time.Minute); err != nil {
+			return "", err
+		}
+		u.post(func() { u.st.result = &res })
+		return fmt.Sprintf("合成完成：%.2fs", float64(res.DurationMS)/1000), nil
+	})
+}
+
+func (u *ui) play() {
+	res := u.st.result
+	if res == nil {
+		return
+	}
+	path := res.AudioPath
+	go func() {
+		err := playAudio(path)
+		u.post(func() {
+			if err != nil {
+				u.st.err = "播放失败: " + err.Error()
+			} else {
+				u.st.notice = "正在播放 " + path
+			}
+		})
+	}()
+}
+
+func (u *ui) selectPython(path string) {
+	u.action("切换解释器", func(ctx context.Context) (string, error) {
+		body := map[string]any{"path": path}
+		err := u.cl.do(ctx, http.MethodPost, "/api/python/select", body, nil, 30*time.Second)
+		if err != nil {
+			return "", err
+		}
+		return "已切换基础解释器，记得重建 venv", nil
+	})
+	u.refreshPython(true)
+}
+
+func (u *ui) installPython(version string) {
+	if version == "" {
+		u.post(func() { u.st.err = "先填一个版本号，例如 3.12" })
+		return
+	}
+	u.action("下载 python "+version, func(ctx context.Context) (string, error) {
+		body := map[string]any{"version": version}
+		err := u.cl.do(ctx, http.MethodPost, "/api/python/install", body, nil, 30*time.Second)
+		if err != nil {
+			return "", err
+		}
+		return "开始下载 python " + version + "，进度见「日志」", nil
+	})
+}
+
+func (u *ui) removePython(version string) {
+	u.action("删除 python "+version, func(ctx context.Context) (string, error) {
+		body := map[string]any{"version": version}
+		err := u.cl.do(ctx, http.MethodPost, "/api/python/remove", body, nil, 60*time.Second)
+		if err != nil {
+			return "", err
+		}
+		return "已删除 python " + version, nil
+	})
+	u.refreshPython(true)
+}
+
+func (u *ui) recreateVenv() {
+	u.action("重建 venv", func(ctx context.Context) (string, error) {
+		err := u.cl.do(ctx, http.MethodPost, "/api/python/recreate", map[string]any{}, nil, 60*time.Second)
+		if err != nil {
+			return "", err
+		}
+		return "开始重建 venv（会重装依赖），进度见「日志」", nil
+	})
+}
+
+// connect 确保后端可用：能连上就用现成的，否则自己拉起一个。
+func (u *ui) connect() {
+	go func() {
+		if u.cl.ping(u.ctx) {
+			u.post(func() {
+				u.st.connected = true
+				u.st.status = "后端已就绪"
+			})
+			u.refresh()
+			u.refreshPython(false)
+			return
+		}
+		if os.Getenv("TTS_NO_SPAWN") != "" {
+			u.post(func() {
+				u.st.connected = false
+				u.st.status = "后端未运行"
+				u.st.connErr = "已设置 TTS_NO_SPAWN，不自动拉起 tts-server"
+			})
+			return
+		}
+		u.post(func() { u.st.status = "正在启动后端…" })
+		err := startServer(u.ctx, u.cl, func(msg string) {
+			u.post(func() { u.st.status = msg })
+		})
+		if err != nil {
+			u.post(func() {
+				u.st.connected = false
+				u.st.status = "后端未启动"
+				u.st.connErr = err.Error()
+			})
+			return
+		}
+		u.post(func() {
+			u.st.connected = true
+			u.st.status = "后端已就绪"
+			u.st.connErr = ""
+		})
+		u.refresh()
+		u.refreshPython(false)
+	}()
+}
+
+// poll 定时刷新，保证准备/激活的进度能自己走起来。
+func (u *ui) poll() {
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-u.ctx.Done():
+				return
+			case <-ticker.C:
+				u.refresh()
+			}
+		}
+	}()
+}
