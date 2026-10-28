@@ -38,7 +38,9 @@
 │   ├── tts-server/             # axum HTTP + SSE + 静态资源托管
 │   └── tts-cli/                # `tts` 命令行
 ├── desktop/                    # NSGo 原生桌面壳（独立 Go module，自带后端探测）
-├── scripts/                    # 跨平台脚本：dev / package / clean / doctor
+│   └── assets/Icon.png         # 应用图标（scripts/make_icon.py 从 logo.png 生成）
+├── logo.png                    # 图标源文件（绿色标记，非正方形，脚本会补成正方形）
+├── scripts/                    # 跨平台脚本：dev / package / clean / doctor / make_icon
 ├── python/                     # 内置 worker 源码（RustEmbed 打进二进制）
 │   └── tts_worker/
 │       ├── protocol.py         # JSONL 协议（stdout 防护）
@@ -264,10 +266,16 @@ just python-remove 3.12.16       # 删除内置版本
 业务逻辑**完全复用** Rust 的 `tts-server`（同一套 HTTP/SSE API，不重复实现模型与 venv 管理）：
 
 ```bash
+just icon             # 从 logo.png 重新生成各端图标（需 Pillow）
 just desktop          # 构建后端 + go run（会自己拉起 tts-server）
 just desktop-build    # 打包到 target/tts-manager-desktop(.exe)
 just desktop-check    # go vet + 无头 UI 测试（nsgotest 真实布局）
 ```
+
+图标：`logo.png`（273×256，绿色标记）经 `scripts/make_icon.py` 居中补成正方形，
+产出 `desktop/assets/Icon.png`（1024²，`go tool nsgo build` 链接进 exe / 生成 macOS `.icns` /
+放到 linux 二进制旁边）和 `web/public/{logo,apple-touch-icon}.png`（站点 favicon 与左上角品牌图，
+桌面壳侧栏的品牌图也是同一份 `go:embed`）。
 
 启动顺序：先 `GET /api/health`；已经在跑（例如 `just dev`）就直接连，否则在
 `target/release` / `target/debug` / 同目录 / `PATH` 里找 `tts-server` 并拉起，

@@ -111,10 +111,10 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="logo">TTS</span>
+          <img className="logo" src="/logo.png" alt="TTS Manager" />
           <div>
             <h1>Manager</h1>
-            <p className="muted small">切换模型 · 内置 Python 环境 · gpui 桌面壳</p>
+            <p className="muted small">切换模型 · 内置 Python 环境 · NSGo 桌面壳</p>
           </div>
         </div>
 

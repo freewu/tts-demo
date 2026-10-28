@@ -46,8 +46,22 @@ func (u *ui) sidebar() core.Node {
 			core.View{
 				Style: core.Style{Padding: core.Edges{Left: 4, Bottom: 12}, Gap: 2},
 				Children: []core.Node{
-					u.strong(fixed("TTS Manager"), 16, func() core.Color { return u.pal().Text }),
-					u.muted(fixed("多模型语音合成台"), 11),
+					row(9,
+						core.Image{
+							Source:     core.ImageSource{Data: iconPNG},
+							ResizeMode: core.Contain,
+							Label:      "logo",
+							TestID:     "brand-logo",
+							Style:      core.Style{Width: core.Pt(30), Height: core.Pt(30)},
+						},
+						core.View{
+							Style: core.Style{Gap: 1},
+							Children: []core.Node{
+								u.strong(fixed("TTS Manager"), 16, func() core.Color { return u.pal().Text }),
+								u.muted(fixed("多模型语音合成台"), 11),
+							},
+						},
+					),
 				},
 			},
 			u.navItem("models", "模型", "准备 · 激活 · 切换"),

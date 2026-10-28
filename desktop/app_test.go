@@ -17,6 +17,7 @@ func TestShellRenders(t *testing.T) {
 
 	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
 	app.Find("text:TTS Manager")
+	app.Find("id:brand-logo") // 图标来自 logo.png（scripts/make_icon.py 生成）
 	app.Find("text:多模型语音合成台")
 
 	app.Press("text:试听与参数")

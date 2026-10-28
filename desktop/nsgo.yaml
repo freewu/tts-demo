@@ -4,6 +4,10 @@ id: dev.bluefrog.tts-manager
 version: 0.1.0
 window: { width: 1180, height: 820 }
 
+# 应用图标：`python ../scripts/make_icon.py` 从 logo.png 生成（要求正方形）。
+# Windows 链接进 exe、macOS 生成 .icns、Linux 写到二进制旁边的 Icon.png。
+icon: { png: assets/Icon.png }
+
 dev:
   target: native # native | web | ios | ios_simulator | android
   hot_reload: false

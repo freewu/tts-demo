@@ -56,15 +56,10 @@ code {
 }
 
 .logo {
-  display: grid;
-  place-items: center;
   width: 42px;
   height: 42px;
   border-radius: 12px;
-  background: linear-gradient(135deg, #4f8cff, #7a5cff);
-  font-weight: 700;
-  font-size: 13px;
-  letter-spacing: 0.5px;
+  object-fit: contain;
 }
 
 .brand h1 {

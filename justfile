@@ -111,6 +111,10 @@ tts *ARGS:
 probe repo="BreezeBlue/Breeze-TTS-2":
     {{PY}} -c "import json,sys,urllib.request;print(json.dumps(json.load(urllib.request.urlopen(sys.argv[1])),indent=2,ensure_ascii=False))" "{{API}}/api/hub/{{repo}}?refresh=true"
 
+# 从 logo.png 生成各端图标（desktop/assets/Icon.png + web/public/*）
+icon:
+    {{PY}} scripts/make_icon.py
+
 # ---------------------------------------------------------------- python 版本
 
 # 列出解释器（系统 / uv / 应用内置）与当前选择
