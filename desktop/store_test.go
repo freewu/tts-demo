@@ -19,6 +19,21 @@ type fixture struct {
 	server   *httptest.Server
 	// breezeReady 让假后端把 breeze 的权重报成已就绪（默认 false，即下载中）。
 	breezeReady bool
+	// breezeInstalling 让 breeze 停在「装依赖」这一步：还没开始下权重，
+	// 也就没有百分比，桌面壳得给不确定态进度条。
+	breezeInstalling bool
+}
+
+func (f *fixture) setBreezeInstalling(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.breezeInstalling = on
+}
+
+func (f *fixture) breezeIsInstalling() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.breezeInstalling
 }
 
 func (f *fixture) breezeIsReady() bool {
@@ -48,6 +63,18 @@ func newFixture(t *testing.T) *fixture {
 		}
 		if f.breezeIsReady() {
 			breezeWeights = map[string]any{"state": "ready", "downloaded_bytes": 2147483648, "total_bytes": 2147483648, "percent": 100.0}
+		}
+		if f.breezeIsInstalling() {
+			breezeWeights = map[string]any{"state": "missing", "downloaded_bytes": 0, "total_bytes": 0}
+		}
+		breezeRuntime := map[string]any{"state": "preparing", "updated_at": 0, "voices": []string{}}
+		if f.breezeIsInstalling() {
+			breezeRuntime = map[string]any{
+				"state":      "preparing",
+				"updated_at": time.Now().Add(-90 * time.Second).UnixMilli(),
+				"voices":     []string{},
+				"message":    "开始准备",
+			}
 		}
 		writeJSON(w, map[string]any{
 			"models": []any{
@@ -79,7 +106,7 @@ func newFixture(t *testing.T) *fixture {
 					"languages":   []string{"zh"}, "sample_rate": 24000,
 					"voices":  []any{map[string]any{"id": "default", "name": "默认"}},
 					"repo":    "BreezeBlue/Breeze-TTS-2",
-					"runtime": map[string]any{"state": "preparing", "updated_at": 0, "voices": []string{}},
+					"runtime": breezeRuntime,
 					"active":  false, "installed": true,
 					"extras":         []string{"torch"},
 					"weights":        breezeWeights,
@@ -245,6 +272,59 @@ func TestActivateConflictShown(t *testing.T) {
 	})
 	app.Press("id:activate-breeze-tts-2")
 	app.WaitFor("text:还不能激活", 5*time.Second)
+}
+
+// TestInstallingShowsProgress 装依赖阶段没有百分比，也得有「在动」的进度条 + 时间。
+func TestInstallingShowsProgress(t *testing.T) {
+	f := newFixture(t)
+	f.setBreezeInstalling(true)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+
+	// 不确定态进度条（同一根条，percent 为 nil）
+	if app.Find("id:weights-bar-breeze-tts-2") == nil {
+		t.Fatal("装依赖时没有进度条")
+	}
+	app.Find("text:/开始准备 · 已 1 分/")
+	// 「点准备」的提示别和进度条一起刷屏
+	if app.Query("text:权重还没下载") != nil {
+		t.Fatal("装依赖时不该再显示「权重还没下载」")
+	}
+}
+
+// TestSynthPickerBlocksNotReady 权重没下完的模型在「合成」页选不了，也点不了合成。
+func TestSynthPickerBlocksNotReady(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+
+	app.Press("text:试听与参数")
+	app.WaitFor("id:pick-breeze-tts-2", 5*time.Second)
+
+	pick := app.Find("id:pick-breeze-tts-2")
+	if !pick.Props.Disabled {
+		t.Fatal("权重没下完的模型不该能选")
+	}
+	app.Find("text:BreezeTTS 2（未就绪）")
+
+	// 就绪的模型照旧能合成（默认选的是激活/就绪的那个）
+	run := app.Find("id:synth-run")
+	if run.Props.Disabled {
+		t.Fatal("就绪模型下「合成」不该禁用")
+	}
+	app.Press("id:synth-sample")
+	app.Press("id:synth-run")
+	if !f.seen("POST /api/synthesize") {
+		t.Fatal("就绪模型合成没有发出请求")
+	}
 }
 
 // TestSpawnDisabled 没有后端时不自动拉起进程，只提示。

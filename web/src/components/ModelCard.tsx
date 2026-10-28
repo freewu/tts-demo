@@ -43,6 +43,13 @@ function weightsText(w: ModelInfo["weights"] | undefined): string {
   }
 }
 
+function elapsed(updatedAt: number): string {
+  if (!updatedAt) return "";
+  const secs = Math.max(0, Math.round((Date.now() - updatedAt) / 1000));
+  if (secs < 60) return `已 ${secs} 秒`;
+  return `已 ${Math.floor(secs / 60)} 分 ${secs % 60} 秒`;
+}
+
 function bytesPair(w: ModelInfo["weights"]): string {
   let text = formatBytes(w.downloaded_bytes);
   if (w.total_bytes > 0) text += ` / ${formatBytes(w.total_bytes)}`;
@@ -71,7 +78,10 @@ export default function ModelCard({
   const weights = model.weights;
   const weightsReady = weights?.state === "ready";
   const downloading = weights?.state === "downloading";
-  const showBar = downloading || weights?.state === "partial";
+  // 装依赖阶段没有百分比，但也得让用户看见「在动」
+  const preparing = state === "preparing";
+  const indeterminate = preparing && !downloading;
+  const showBar = downloading || weights?.state === "partial" || indeterminate;
   const hubBadge = !hub
     ? null
     : hub.exists
@@ -119,16 +129,22 @@ export default function ModelCard({
           </div>
           {showBar && (
             <div
-              className={`bar ${downloading ? "bar-live" : "bar-idle"}`}
+              className={`bar ${downloading || indeterminate ? "bar-live" : "bar-idle"}`}
               role="progressbar"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={weights?.percent ?? undefined}
+              aria-valuenow={indeterminate ? undefined : weights?.percent ?? undefined}
             >
-              <span style={{ width: `${weights?.percent ?? 100}%` }} />
+              <span style={{ width: `${indeterminate ? 100 : weights?.percent ?? 100}%` }} />
             </div>
           )}
-          {!weightsReady && (
+          {indeterminate && (
+            <p className="muted small hint">
+              {model.runtime.message || "正在装依赖…（第一次装 hf extras 会比较久）"}
+              {elapsed(model.runtime.updated_at) ? ` · ${elapsed(model.runtime.updated_at)}` : ""}
+            </p>
+          )}
+          {!weightsReady && !indeterminate && (
             <p className="muted small hint">
               {weights?.message ||
                 (weights?.state === "partial"

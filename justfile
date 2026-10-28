@@ -15,8 +15,6 @@ PORT := env("TTS_PORT", "8848")
 API := "http://127.0.0.1:" + PORT
 PY := env("TTS_PY", if os() == "windows" { "python" } else { "python3" })
 GO := env("TTS_GO", "go")
-DESKTOP_BIN := if os() == "windows" { "tts-manager-desktop.exe" } else { "tts-manager-desktop" }
-DESKTOP_LDFLAGS := if os() == "windows" { "-s -w -H=windowsgui" } else { "-s -w" }
 
 # ---------------------------------------------------------------- 默认
 
@@ -69,17 +67,22 @@ web-dev:
 web-build:
     cd {{WEB}} && npm run build
 
-# NSGo 原生桌面壳（Go）：先构建后端，再开窗口
-desktop: build
-    cd desktop && {{GO}} run .
+# NSGo 原生桌面壳（Go）：装好前端 + debug 后端，再开窗口
+desktop: web-build
+    cargo build --workspace
+    {{PY}} scripts/desktop.py run
 
 # 打包桌面壳到 target/（自带后端探测，可用 TTS_SERVER 指定）
 desktop-build: build
-    cd desktop && {{GO}} build -trimpath -ldflags "{{DESKTOP_LDFLAGS}}" -o ../target/{{DESKTOP_BIN}} .
+    {{PY}} scripts/desktop.py build
 
 # 桌面壳静态检查 + UI 测试（nsgotest 无头跑真实布局）
 desktop-check:
-    cd desktop && {{GO}} vet ./... && {{GO}} test ./...
+    {{PY}} scripts/desktop.py check
+
+# 只格式化桌面壳代码
+desktop-fmt:
+    {{PY}} scripts/desktop.py fmt
 
 # ---------------------------------------------------------------- 模型
 

@@ -7,8 +7,15 @@ interface Props {
   activeId: string | null;
 }
 
+const isUsable = (m: ModelInfo) => m.weights?.state === "ready";
+
 export default function SynthPanel({ models, activeId }: Props) {
-  const [modelId, setModelId] = useState<string>(activeId ?? models[0]?.id ?? "mock");
+  // 默认挑「能用的」：激活的那个 > 第一个权重就绪的
+  const fallback = useMemo(
+    () => models.find((m) => m.active && isUsable(m)) ?? models.find(isUsable) ?? models[0],
+    [models],
+  );
+  const [modelId, setModelId] = useState<string>(fallback?.id ?? "mock");
   const [text, setText] = useState("你好，这是 TTS Manager 的合成测试。");
   const [voice, setVoice] = useState<string>("");
   const [speed, setSpeed] = useState(1);
@@ -17,8 +24,15 @@ export default function SynthPanel({ models, activeId }: Props) {
   const [result, setResult] = useState<SynthResponse | null>(null);
 
   useEffect(() => {
-    if (activeId) setModelId(activeId);
-  }, [activeId]);
+    const hit = models.find((m) => m.id === activeId);
+    if (hit && isUsable(hit)) setModelId(hit.id);
+  }, [activeId, models]);
+
+  // 选中的模型如果变成不能用了（比如权重被删），自动退回一个能用的
+  useEffect(() => {
+    const hit = models.find((m) => m.id === modelId);
+    if (hit && !isUsable(hit) && fallback) setModelId(fallback.id);
+  }, [models, modelId, fallback]);
 
   const model = useMemo(
     () => models.find((m) => m.id === modelId) ?? models[0],
@@ -72,9 +86,10 @@ export default function SynthPanel({ models, activeId }: Props) {
           模型
           <select value={modelId} onChange={(e) => setModelId(e.target.value)}>
             {models.map((m) => (
-              <option key={m.id} value={m.id}>
+              <option key={m.id} value={m.id} disabled={!isUsable(m)}>
                 {m.name}
                 {m.active ? "（激活）" : ""}
+                {isUsable(m) ? "" : "（未就绪）"}
               </option>
             ))}
           </select>
@@ -112,7 +127,14 @@ export default function SynthPanel({ models, activeId }: Props) {
       />
 
       <div className="row row-end">
-        <button className="btn primary" onClick={run} disabled={busy || !text.trim()}>
+        {model && !isUsable(model) && (
+          <span className="muted small">这个模型还没就绪，先去「模型」页点「准备」</span>
+        )}
+        <button
+          className="btn primary"
+          onClick={run}
+          disabled={busy || !text.trim() || !model || !isUsable(model)}
+        >
           {busy ? "合成中…" : "合成"}
         </button>
       </div>

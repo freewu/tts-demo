@@ -30,6 +30,11 @@ func (u *ui) modelsPage() core.Node {
 }
 
 // modelCard 是一张模型卡：状态、来源、参数与操作。
+// installing 表示这个模型正在装依赖（还没到下载权重那一步）。
+func (u *ui) installing(m ModelInfo) bool {
+	return m.Runtime.State == "preparing" && m.Weights.State != "downloading"
+}
+
 func (u *ui) modelCard(item func() ModelInfo) core.Node {
 	anyBusy := func() bool { return u.data().busy != "" }
 
@@ -105,15 +110,31 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 			core.Show{
 				When: func() bool {
 					w := weights()
-					return w.State == "downloading" || w.State == "partial"
+					return w.State == "downloading" || w.State == "partial" || u.installing(item())
 				},
 				Then: func(*core.Scope) core.Node {
 					w := weights()
 					return core.View{
 						Style: core.Style{Gap: 4, Padding: core.Edges{Top: 2}},
 						Children: []core.Node{
-							u.progressBar(w.Percent),
+							// 装依赖阶段没有百分比，走不确定态动画（一样是它在动）
+							u.progressBar(func() *float64 {
+								if u.installing(item()) && w.State != "downloading" && w.State != "partial" {
+									return nil
+								}
+								return w.Percent
+							}(), "weights-bar-"+item().ID),
 							u.muted(func() string {
+								if u.installing(item()) && w.State != "downloading" && w.State != "partial" {
+									msg := "正在装依赖…（第一次装 hf extras 会比较久）"
+									if m := item().Runtime.Message; m != nil && *m != "" {
+										msg = *m
+									}
+									if eta := elapsedSince(item().Runtime.UpdatedAt); eta != "" {
+										msg += " · " + eta
+									}
+									return msg
+								}
 								if w.Message != nil && *w.Message != "" {
 									return *w.Message
 								}
@@ -127,7 +148,7 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 				},
 			},
 			core.Show{
-				When: func() bool { return weights().State == "missing" },
+				When: func() bool { return weights().State == "missing" && !u.installing(item()) },
 				Then: func(*core.Scope) core.Node {
 					return u.muted(fixed("权重还没下载，点「准备」会先装依赖再下载；下完才能激活。"), 11)
 				},

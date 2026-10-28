@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/oneo-me/nsgo/base"
 	"github.com/oneo-me/nsgo/core"
@@ -190,8 +191,24 @@ func (u *ui) chip(get func() string, tone colorFn) core.Node {
 	}
 }
 
+// elapsedSince 把「某状态是什么时候开始的」写成人话，装依赖阶段没有百分比，
+// 至少让用户看见时间在走。
+func elapsedSince(unixMilli uint64) string {
+	if unixMilli == 0 {
+		return ""
+	}
+	d := time.Since(time.UnixMilli(int64(unixMilli)))
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("已 %d 秒", int(d.Seconds()))
+	}
+	return fmt.Sprintf("已 %d 分 %d 秒", int(d.Minutes()), int(d.Seconds())%60)
+}
+
 // progressBar 是一条细进度条；percent 为 nil 表示体积未知（不确定态）。
-func (u *ui) progressBar(percent *float64) core.Node {
+func (u *ui) progressBar(percent *float64, testID ...string) core.Node {
 	p := percent
 	fill := func() float32 {
 		if p == nil {
@@ -206,7 +223,12 @@ func (u *ui) progressBar(percent *float64) core.Node {
 		}
 		return v
 	}
+	id := ""
+	if len(testID) > 0 {
+		id = testID[0]
+	}
 	return core.View{
+		TestID: id,
 		StyleFunc: func() core.Style {
 			return core.Style{
 				Height:       core.Pt(6),

@@ -21,15 +21,20 @@ func (u *ui) modelPicker() core.Node {
 	return u.card(14,
 		row(8,
 			u.strong(fixed("模型"), 14, func() core.Color { return u.pal().Text }),
-			u.muted(fixed("点击切换当前使用的模型（激活需要先准备）"), 11),
+			u.muted(fixed("点击切换当前使用的模型（权重没下完的模型不能选，先去「模型」页准备）"), 11),
 		),
 		core.Each(
 			func() []ModelInfo { return u.data().models },
 			func(m ModelInfo) string { return m.ID },
 			func(_ *core.Scope, item func() ModelInfo, _ func() int) core.Node {
 				selected := func() bool { return u.model.Get() == item().ID }
+				// 权重没下完的模型不许选：选了也是个必然失败的请求
+				usable := func() bool { return item().Weights.Ready() }
 				return base.Button{
 					Selected: selected,
+					Label:    item().Name,
+					TestID:   "pick-" + item().ID,
+					Disabled: func() bool { return !usable() },
 					OnPress:  func(core.PressEvent) { u.pickVoiceFor(item().ID) },
 					StyleFunc: func() core.Style {
 						p := u.pal()
@@ -45,10 +50,18 @@ func (u *ui) modelPicker() core.Node {
 							s.BorderColor = p.Accent
 							s.Background = p.Accent.Faded(0.14)
 						}
+						if !usable() {
+							s.Opacity = core.Alpha(0.45)
+						}
 						return s
 					},
 					Children: []core.Node{core.Text{
-						ContentFunc: func() string { return item().Name },
+						ContentFunc: func() string {
+							if usable() {
+								return item().Name
+							}
+							return item().Name + "（未就绪）"
+						},
 						StyleFunc: func() core.Style {
 							c := u.pal().Text
 							if selected() {
@@ -61,6 +74,17 @@ func (u *ui) modelPicker() core.Node {
 			},
 		),
 	)
+}
+
+// selectedReady 当前选中的模型权重是否就绪（能不能拿来合成）。
+func (u *ui) selectedReady() bool {
+	id := u.model.Get()
+	if id == "" {
+		// 还没拿到模型列表（后端没连上）：别提前禁用，让请求把真正的错报出来
+		return true
+	}
+	m, ok := u.modelByID(id)
+	return !ok || m.Weights.Ready()
 }
 
 // pickVoiceFor 切模型时顺手把音色重置成该模型的第一个。
@@ -173,7 +197,10 @@ func (u *ui) synthForm() core.Node {
 		row(14,
 			speed,
 			core.View{Style: core.Style{FlexGrow: 1}},
-			u.button(fixed("合成并试听"), buttonPrimary, func() bool { return u.data().busy != "" }, func() {
+			u.button(fixed("合成并试听"), buttonPrimary, func() bool {
+				// 权重没就绪的模型点了也是 409，直接禁用
+				return u.data().busy != "" || !u.selectedReady()
+			}, func() {
 				u.synthesize()
 			}, "synth-run"),
 		),

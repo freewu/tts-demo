@@ -34,7 +34,18 @@ def main() -> int:
         print("[package] 未找到 web/dist（先运行 `just web-build`）", file=sys.stderr)
 
     # 桌面壳是独立构建的（go build，见 justfile desktop-build），有就一起带上。
-    desktop = release / f"tts-manager-desktop{exe}"
+    # 桌面壳是 scripts/desktop.py build 的产物，落在 target/ 有就一起带上
+    desktop = next(
+        (
+            p
+            for p in (
+                ROOT / "target" / f"tts-manager-desktop{exe}",
+                release / f"tts-manager-desktop{exe}",
+            )
+            if p.exists()
+        ),
+        ROOT / "target" / f"tts-manager-desktop{exe}",
+    )
     if desktop.exists():
         shutil.copy2(desktop, DIST / f"tts-manager-desktop{exe}")
     else:

@@ -58,10 +58,13 @@
 just doctor       # 先自检 rust / node / python / 目录
 just setup        # 装前端依赖 + rustfmt/clippy
 just env          # 创建 venv 并安装 worker（含所有模型 extras）
-just dev          # 后端 :8848 + Vite :5273（打开 http://localhost:5273）
+just dev          # 后端 :8848 + Vite :5273，起来后自动打开浏览器
+just desktop      # NSGo 原生窗口（复用同一个后端）
 ```
 
-`just dev` 由 `scripts/dev.py` 驱动：先等 `/api/health` 通过再起 Vite，Ctrl-C 会把两个进程一起收掉
+`just dev` 由 `scripts/dev.py` 驱动：先等 `/api/health` 通过再起 Vite，Vite 端口真的开始服务后
+再叫浏览器（WSL 下用 `cmd.exe start`，不会开到虚拟屏幕里）；`just dev --no-open`（或
+`TTS_NO_OPEN=1`）可以不开。Ctrl-C / SIGTERM 会把两个进程一起收掉
 （`just` 自己会额外打印一行 `error: interrupted by SIGINT`，可忽略）。
 
 ### Windows 说明
@@ -181,6 +184,10 @@ local_dir = "/path/to/weights"
   先点准备/继续下载」；`mock`/`edge-tts` 这类没有权重的模型直接算就绪。
 - 下载中断不用重下：huggingface_hub 的 `.incomplete` 文件会续传，UI 上按钮变成「继续下载」，
   进度条读的还是磁盘实际字节。
+- 装依赖那一步没有百分比（`pip` 只吐行日志），卡片上照样有一条**不确定态进度条**（半透明满格），
+  并附「开始准备 · 已 1 分 20 秒」，免得看起来像卡死。
+- 权重没就绪的模型在「合成」页是**禁用**的（选项标「未就绪」、合成按钮不可点），
+  选模型时会自动落到激活中的/第一个就绪的模型上——免得用户点了只换来一次 409。
 
 ### 添加新模型
 
@@ -280,10 +287,16 @@ just python-remove 3.12.16       # 删除内置版本
 
 ```bash
 just icon             # 从 logo.png 重新生成各端图标（需 Pillow）
-just desktop          # 构建后端 + go run（会自己拉起 tts-server）
+just desktop          # 装前端 + debug 后端，再开窗口（后端没在跑就自己拉起）
 just desktop-build    # 打包到 target/tts-manager-desktop(.exe)
-just desktop-check    # go vet + 无头 UI 测试（nsgotest 真实布局）
+just desktop-check    # gofmt + go vet + 无头 UI 测试（nsgotest 真实布局）
+just desktop-fmt      # 只格式化 desktop/ 的 Go 代码
 ```
+
+这三条都走 `scripts/desktop.py`。**WSL 下会切到 `cmd.exe` 里的 Windows Go**：
+WSL 自带的 `go` 是 Linux 版，编出来的二进制没有窗口（而且 WSL 的 GOMODCACHE 里没有 nsgo、
+DNS 常常也不通，`just desktop` 只会甩一堆 `dial tcp: lookup goproxy.cn: connection refused`）。
+Windows / 原生 Linux / macOS 直接透传系统 `go`（`TTS_GO` 可覆盖）。
 
 图标：`logo.png`（273×256，绿色标记）经 `scripts/make_icon.py` 居中补成正方形，
 产出 `desktop/assets/Icon.png`（1024²，`go tool nsgo build` 链接进 exe / 生成 macOS `.icns` /

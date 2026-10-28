@@ -11,6 +11,7 @@ web/vite.config.js
 web/vite.config.d.ts
 web/*.tsbuildinfo
 .runtime/
+.tmp/
 *.log
 /audio/
 .DS_Store
