@@ -108,7 +108,80 @@ def rms(samples: Any) -> float:
     return math.sqrt(sum(s * s for s in data) / len(data))
 
 
+# MPEG 音频帧头查表（Layer III）：bitrate(kbps) / 采样率 / 每帧采样数
+_MP3_BITRATES = {
+    # (version_is_mpeg1, layer3)
+    1: [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+    2: [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+}
+_MP3_SAMPLE_RATES = {
+    # 版本位：3=MPEG1, 2=MPEG2, 0=MPEG2.5
+    3: [44100, 48000, 32000],
+    2: [22050, 24000, 16000],
+    0: [11025, 12000, 8000],
+}
+
+
 def mp3_estimate_duration_ms(size_bytes: int, bitrate_kbps: int = 48) -> int:
+    """按字节数粗估时长（拿不到帧头时的兜底）。"""
     if size_bytes <= 0 or bitrate_kbps <= 0:
         return 0
-    return int(size_bytes * 8 / float(bitrate_kbps) * 1000)
+    return int(size_bytes * 8 / float(bitrate_kbps))
+
+
+def mp3_duration_ms(path: str) -> int:
+    """逐帧解析 mp3 得到时长（毫秒）；解析不出来就退回按体积估算。
+
+    edge-tts 输出的 24kHz/48kbps 文件用体积估算会差几个百分点，而且一旦码率
+    变了（VBR）就完全不准，所以这里数帧。
+    """
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return 0
+    if len(data) < 4:
+        return 0
+
+    pos = 0
+    # 跳过 ID3v2 标签（"ID3" + 版本 2 字节 + 标志 1 字节 + syncsafe 长度 4 字节）
+    if data[:3] == b"ID3" and len(data) >= 10:
+        size = 0
+        for byte in data[6:10]:
+            size = (size << 7) | (byte & 0x7F)
+        pos = 10 + size
+
+    total_samples = 0
+    sample_rate = 0
+    frames = 0
+    while pos + 4 <= len(data):
+        if data[pos] != 0xFF or (data[pos + 1] & 0xE0) != 0xE0:
+            pos += 1
+            continue
+        version = (data[pos + 1] >> 3) & 0x03  # 3=MPEG1, 2=MPEG2, 0=MPEG2.5
+        layer = (data[pos + 1] >> 1) & 0x03  # 1=Layer III
+        bitrate_idx = (data[pos + 2] >> 4) & 0x0F
+        rate_idx = (data[pos + 2] >> 2) & 0x03
+        padding = (data[pos + 2] >> 1) & 0x01
+        if version == 1 or layer != 1 or bitrate_idx in (0, 15) or rate_idx == 3:
+            pos += 1
+            continue
+
+        table = _MP3_BITRATES[1 if version == 3 else 2]
+        bitrate = table[bitrate_idx] * 1000
+        sample_rate = _MP3_SAMPLE_RATES[version][rate_idx]
+        samples = 1152 if version == 3 else 576
+        # Layer III 帧长：MPEG1 = 144*bitrate/sr，MPEG2/2.5 = 72*bitrate/sr
+        coef = 144 if version == 3 else 72
+        frame_len = coef * bitrate // sample_rate + padding
+        if frame_len <= 4:
+            pos += 1
+            continue
+
+        total_samples += samples
+        frames += 1
+        pos += frame_len
+
+    if frames == 0 or sample_rate == 0:
+        return mp3_estimate_duration_ms(len(data))
+    return int(total_samples * 1000 / sample_rate)

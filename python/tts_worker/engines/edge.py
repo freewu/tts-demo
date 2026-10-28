@@ -66,6 +66,6 @@ class EdgeEngine(Engine):
         return {
             "audio_path": out_path,
             "sample_rate": 24000,
-            "duration_ms": audio.mp3_estimate_duration_ms(size),
+            "duration_ms": audio.mp3_duration_ms(out_path),
             "meta": {"engine": self.name, "voice": voice, "rate": rate, "bytes": size},
         }

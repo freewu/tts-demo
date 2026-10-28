@@ -127,6 +127,16 @@ just check           # fmt + clippy + Rust/前端/桌面壳测试
 | `edge-tts` | `edge` | 微软 Edge 在线语音，零权重、需要联网 |
 | `mock` | `mock` | 纯 Python 正弦/共振峰，离线自测全链路 |
 
+依赖按 extras 分组安装（`uv pip install -e .[<extra>]`），所以 `just env-model edge-tts`
+只装 `edge-tts`（几 MB、十来秒），而 `just env-model breeze-tts-2` 会拉 `hf` 那组
+（torch + transformers，Windows 上默认还是 CUDA 版，2~3 GB）。
+
+> **国内网络**：安装走 `uv`/`pip` 自己的配置，应用不额外插手，所以标准环境变量直接生效：
+> `set UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple`（或 `PIP_INDEX_URL=...`）
+> 再启动服务即可。torch 想装 CPU 版省 2 GB，可加
+> `UV_INDEX_URL=https://download.pytorch.org/whl/cpu`（uv 会按包名匹配 index）。
+> 同一个 venv 不能并发装包，第二个 `准备` 会在日志里显示「排队等待…」。
+
 用户配置按顺序覆盖内置清单：内置 → `./config/models.toml` → `$TTS_MODELS_FILE` → `$TTS_HOME/config/models.toml`（同 `id` 后者覆盖前者）。
 
 ### 关于 BreezeTTS 2

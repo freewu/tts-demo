@@ -741,7 +741,17 @@ impl Core {
 
     /// 安装 python 依赖（可选指定模型的 extras）。
     pub async fn setup_env(&self, model_id: Option<&str>) -> Result<()> {
-        let _guard = self.install_lock.lock().await;
+        // 同一个 venv 不能并发 pip，只能排队；排队时给条日志，否则用户会以为卡住了
+        let _guard = match self.install_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                self.events.env(
+                    "waiting",
+                    "另一个安装任务正在跑（同一个 venv 不能并发安装），排队等待…",
+                );
+                self.install_lock.lock().await
+            }
+        };
         let extras = match model_id {
             Some(id) => self.spec(id)?.extras().to_vec(),
             None => {
