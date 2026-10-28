@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tts-worker"
+version = "0.1.0"
+description = "TTS Manager 的内置 python worker（JSONL 协议驱动）"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+# 通用 transformers 引擎（BreezeTTS 2 等 Hub 模型走这一组）
+hf = [
+    "torch>=2.1",
+    "transformers>=4.40",
+    "huggingface_hub>=0.23",
+    "soundfile>=0.12",
+    "numpy>=1.24",
+    "scipy>=1.11",
+]
+edge = ["edge-tts>=6.1"]
+onnx = ["onnxruntime>=1.17", "numpy>=1.24", "soundfile>=0.12"]
+
+[tool.setuptools]
+packages = ["tts_worker", "tts_worker.engines"]

@@ -1,0 +1,176 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, subscribeEvents } from "./api";
+import LogPanel from "./components/LogPanel";
+import ModelCard from "./components/ModelCard";
+import SynthPanel from "./components/SynthPanel";
+import type { AppEvent, EnvStatus, ModelInfo } from "./types";
+
+const MAX_EVENTS = 400;
+
+export default function App() {
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [env, setEnv] = useState<EnvStatus | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [events, setEvents] = useState<AppEvent[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+
+  const refresh = useCallback(async (probeHub = false) => {
+    try {
+      const data = await api.models(probeHub);
+      setModels(data.models);
+      setEnv(data.env);
+      setActiveId(data.active ?? data.models.find((m) => m.active)?.id ?? null);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh(false);
+  }, [refresh]);
+
+  // 兜底轮询：Hub 预热、后台任务完成后即使没有 SSE 事件也能看到新状态
+  useEffect(() => {
+    const timer = window.setInterval(() => void refresh(false), 15000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  // SSE：日志流 + 状态变化时刷新模型列表
+  useEffect(() => {
+    let pending: number | null = null;
+    const unsubscribe = subscribeEvents((ev) => {
+      setEvents((prev) => {
+        const next = [...prev, ev];
+        return next.length > MAX_EVENTS ? next.slice(next.length - MAX_EVENTS) : next;
+      });
+      if (ev.type === "status" || ev.type === "env") {
+        if (pending === null) {
+          pending = window.setTimeout(() => {
+            pending = null;
+            void refresh(false);
+          }, 300);
+        }
+      }
+    });
+    return () => {
+      unsubscribe();
+      if (pending !== null) window.clearTimeout(pending);
+    };
+  }, [refresh]);
+
+  const guard = useCallback(
+    async (label: string, fn: () => Promise<unknown>) => {
+      setBusy(label);
+      setError(null);
+      try {
+        await fn();
+        await refresh(false);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [refresh],
+  );
+
+  const onPrepare = useCallback(
+    (id: string) => guard(`准备 ${id}`, () => api.prepare(id)),
+    [guard],
+  );
+  const onActivate = useCallback(
+    (id: string) => guard(`切换 ${id}`, () => api.activate(id)),
+    [guard],
+  );
+  const onDeactivate = useCallback(
+    (id: string) => guard(`卸载 ${id}`, () => api.deactivate(id)),
+    [guard],
+  );
+
+  const featured = useMemo(() => {
+    const sorted = [...models];
+    sorted.sort((a, b) => {
+      if (a.featured !== b.featured) return a.featured ? -1 : 1;
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    return sorted;
+  }, [models]);
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="logo">TTS</span>
+          <div>
+            <h1>Manager</h1>
+            <p className="muted small">切换模型 · 内置 Python 环境 · gpui 桌面壳</p>
+          </div>
+        </div>
+
+        <div className="topbar-right">
+          <span className={`pill ${env?.ready ? "pill-ok" : "pill-warn"}`}>
+            {env ? (env.ready ? `python 就绪 (${env.tool})` : env.message) : "检测环境…"}
+          </span>
+          {env && !env.ready && (
+            <button
+              className="btn primary"
+              disabled={busy !== null}
+              onClick={() => guard("准备 python 环境", () => api.setupEnv(undefined, false))}
+            >
+              一键准备环境
+            </button>
+          )}
+          <button
+            className="btn ghost"
+            disabled={busy !== null}
+            onClick={() => guard("刷新模型", () => api.models(true))}
+          >
+            刷新 / 探测 Hub
+          </button>
+        </div>
+      </header>
+
+      {error && <div className="alert">{error}</div>}
+      {busy && <div className="banner">{busy}…（详见下方日志）</div>}
+
+      <main className="layout">
+        <section className="models">
+          <div className="section-head">
+            <h2>模型</h2>
+            <span className="muted small">{models.length} 个已注册</span>
+          </div>
+          {!loaded && <div className="muted">加载中…</div>}
+          {featured.map((model) => (
+            <ModelCard
+              key={model.id}
+              model={model}
+              busy={busy}
+              onPrepare={onPrepare}
+              onActivate={onActivate}
+              onDeactivate={onDeactivate}
+            />
+          ))}
+        </section>
+
+        <section className="workbench">
+          <SynthPanel models={models} activeId={activeId} />
+          <LogPanel events={events} />
+        </section>
+      </main>
+
+      <footer className="footer muted small">
+        {env?.venv_python ? `venv: ${env.venv_python}` : "python 环境尚未创建"} ·
+        API: /api/models · /api/synthesize · /api/events
+      </footer>
+    </div>
+  );
+}

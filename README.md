@@ -1,17 +1,201 @@
-# tts-demo
-关注开源的 TTS 项目 &amp; demo 应用
+# TTS Manager
 
-# plan
-```
+一个可切换 TTS 模型的本地管理器：**Rust（axum + 可选 gpui 桌面壳）+ React 前端 + 内置 Python 运行时 + justfile**。
+
+- 一个 UI 里列出所有已注册的 TTS 模型，点一下就能「准备 / 切换 / 卸载」。
+- 每个模型的 Python 依赖装在**项目自带的 venv** 里，不污染系统的 Python。
+- worker 以 JSONL 子进程协议运行，模型崩溃不会带崩主进程，切换模型 = 换一个 worker。
+- 首个内置管理的模型：`BreezeBlue/Breeze-TTS-2`；另外附带 `edge-tts`（在线、零权重）和 `mock`（纯 Python，用来离线验证整条链路）。
 
 ```
+┌─────────────┐   HTTP/SSE   ┌──────────────┐   JSONL stdio   ┌────────────────┐
+│ React 前端   │ ───────────▶ │ Rust 服务端   │ ──────────────▶ │ python worker  │
+│ (Vite)      │              │ tts-server   │                 │ (每模型一个进程) │
+└─────────────┘              └──────────────┘                 └────────────────┘
+        ▲                            ▲                                  │
+        └── gpui 桌面壳内嵌同一份资源 ─┘                         内置 venv + HF 缓存
+```
 
-# install
+## 技术栈
+
+| 层 | 选型 |
+| --- | --- |
+| 服务端 | Rust 2021（MSRV 1.85）+ `axum` + `tokio` + `rust-embed` |
+| 桌面壳 | `gpui`（可选 feature，[zed](https://github.com/zed-industries/zed) 的 UI 框架） |
+| 前端 | React 18 + TypeScript + Vite |
+| 运行时 | Python（uv 优先，回退 `venv` + `pip`），每模型可装不同 extras |
+| 任务编排 | `justfile` |
+
+## 目录结构
+
 ```
-pip install -r requirements.txt
+.
+├── Cargo.toml                  # workspace: core / server / cli
+├── justfile                    # 所有常用入口（just --list）
+├── config/models.toml          # 模型清单（可被用户配置覆盖）
+├── crates/
+│   ├── tts-core/               # 模型清单、Python 环境、worker 进程、HF 探测、事件总线
+│   ├── tts-server/             # axum HTTP + SSE + 静态资源托管
+│   ├── tts-cli/                # `tts` 命令行
+│   └── tts-desktop/            # gpui 桌面壳（独立 crate，默认不参与 workspace 构建）
+├── python/                     # 内置 worker 源码（RustEmbed 打进二进制）
+│   └── tts_worker/
+│       ├── protocol.py         # JSONL 协议（stdout 防护）
+│       ├── engines/            # mock / edge / hf-transformers
+│       └── hub_utils.py        # HF_ENDPOINT、快照下载、音色提取
+└── web/                        # React 前端
 ```
 
-# run
+## 快速开始
+
+前置：Rust（`rustup`）、Node 18+、Python 3.10+、[`just`](https://github.com/casey/just)。
+
+```bash
+just setup        # 装前端依赖 + rustfmt/clippy
+just env          # 创建 venv 并安装 worker（含所有模型 extras）
+just dev          # 后端 :8848 + Vite :5273（打开 http://localhost:5273）
 ```
-streamlit run main.py
+
+只想先看看效果、不下载任何模型：
+
+```bash
+just say "你好，这是 Mock 引擎" mock formant 1.0 out.wav
+just server        # 打开 http://127.0.0.1:8848
 ```
+
+生产态：`just web-build` 之后 `just server`，前端由 Rust 直接托管在同一端口。
+
+## 常用命令
+
+```
+just --list          # 全部命令
+just dev             # 后端 + 前端热更新
+just web-build       # 构建前端到 web/dist
+just env             # 创建 python 环境（默认装所有 extras）
+just env-model mock  # 只为某个模型装依赖
+just list            # 列出模型及状态
+just prepare breeze-tts-2
+just activate breeze-tts-2
+just deactivate breeze-tts-2
+just say "文本" breeze-tts-2 <voice> 1.0 out.wav
+just probe           # 探测 HF 仓库结构
+just desktop         # gpui 桌面壳（首次编译较慢）
+just check           # fmt + 测试 + clippy -D warnings
+```
+
+## 模型
+
+`config/models.toml` 是唯一事实来源，内置三条：
+
+| id | 引擎 | 说明 |
+| --- | --- | --- |
+| `breeze-tts-2` | `hf-transformers` | `BreezeBlue/Breeze-TTS-2`，需要 `hf` extras（transformers + torch） |
+| `edge-tts` | `edge` | 微软 Edge 在线语音，零权重、需要联网 |
+| `mock` | `mock` | 纯 Python 正弦/共振峰，离线自测全链路 |
+
+用户配置按顺序覆盖内置清单：内置 → `./config/models.toml` → `$TTS_MODELS_FILE` → `$TTS_HOME/config/models.toml`（同 `id` 后者覆盖前者）。
+
+### 关于 BreezeTTS 2
+
+worker 采用「通用 HuggingFace 引擎」：下载快照后用 `AutoProcessor` / `AutoModel` 加载，再按顺序尝试
+`generate(text=...)` → `generate(**processor(text))` → `model.tts()` → `model.inference()` → `forward()`，
+第一个成功的接口即采用，全过程写进日志。因此不同架构的仓库通常改 `models.toml` 就能接上，
+实在特殊时用 `options = { local_dir = "..." }` 指向已转换好的本地目录。
+
+推理细节可以按模型覆盖（`[models.options]`）：
+
+```toml
+device = "auto"          # auto | cpu | cuda | mps
+dtype = "auto"           # auto | float32 | float16 | bfloat16
+trust_remote_code = true
+threads = 8
+local_dir = "/path/to/weights"
+```
+
+> 国内网络访问 huggingface.co 通常不通。可设置镜像后再准备模型：
+>
+> ```bash
+> export HF_ENDPOINT=https://hf-mirror.com
+> just prepare breeze-tts-2
+> ```
+>
+> `HF_ENDPOINT` 同时用于元数据探测、快照下载和 HF 缓存路径（`runtime/cache/hf`）。
+> 探测失败不会阻塞 UI，模型卡片上会显示原因。
+
+### 添加新模型
+
+1. 在 `config/models.toml` 追加一条 `[[models]]`（id / name / engine / repo / extras / voices）。
+2. 若引擎是新的，在 `python/tts_worker/engines/` 加实现并在 `engines/__init__.py` 注册。
+3. `just env` 重装 extras，UI 里「准备」即可。
+
+## HTTP API
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/health` | 健康检查 |
+| GET | `/api/info` | 版本、数据目录、清单来源、HF endpoint |
+| GET | `/api/models?refresh=true` | 模型列表 + 环境状态（`refresh` 强制重新探测 Hub） |
+| GET | `/api/models/{id}` | 单个模型 |
+| POST | `/api/models/{id}/prepare` | 装依赖 + 下载权重 |
+| POST | `/api/models/{id}/activate` | 切换（必要时自动 prepare） |
+| POST | `/api/models/{id}/deactivate` | 释放 worker |
+| POST | `/api/deactivate-all` | 释放全部（切换前清场） |
+| POST | `/api/synthesize` | `{model, text, voice?, speed?}` → 返回 `audio_url` |
+| GET | `/api/env` · POST `/api/env/setup` | 查看 / 准备 Python 环境 |
+| GET | `/api/hub/{owner}/{repo}` | 探测 HF 仓库（文件、体积、结构提示） |
+| GET | `/api/logs` · `/api/events` | 历史日志 / SSE 实时事件 |
+| GET | `/audio/{file}` | 合成的 wav |
+
+```bash
+curl -s localhost:8848/api/synthesize -H 'content-type: application/json' \
+  -d '{"model":"mock","text":"你好","voice":"formant","speed":1.0}'
+```
+
+## CLI
+
+```bash
+tts list [--refresh]        # 模型与状态
+tts info                    # 运行时信息
+tts env [--setup] [--model] # python 环境
+tts prepare <model>         # 装依赖 + 下载权重
+tts activate <model>        # 切换模型
+tts deactivate [<model>]
+tts say "文本" --model mock --voice formant --speed 1.0 -o out.wav
+tts serve --port 8848
+```
+
+## 数据目录
+
+默认 `./.runtime`（相对仓库根），可用 `TTS_HOME` 覆盖：
+
+```
+$TTS_HOME/
+├── venv/                 # 内置 Python 环境
+├── python/               # 从二进制里解包出来的 worker 源码
+├── models/               # 模型权重（可配 HF_HOME 指向别处）
+├── cache/{hf,out}/       # HF 缓存、合成结果
+├── logs/                 # 运行日志
+└── config/models.toml    # 用户模型清单（可选）
+```
+
+相关环境变量：`TTS_HOME`、`TTS_PORT`、`TTS_MODELS_FILE`、`TTS_PYTHON`、
+`HF_ENDPOINT`、`HF_HOME`、`HF_HUB_CACHE`、`TTS_HF_OFFLINE`。
+
+## 桌面壳（gpui）
+
+`crates/tts-desktop` 是独立的 crate（默认基座不装 gpui，避免 workspace 被 zed 的重依赖拖慢）。
+gpui 来自 zed 仓库，第一次构建需要克隆 zed 源码并编译大量依赖，耗时可能十几分钟：
+
+```bash
+just desktop          # cargo run --features gpui
+just desktop-build    # release 版本
+```
+
+壳内部起一个本地 HTTP 服务（默认 `127.0.0.1:8848`）并加载 `web/dist`，与浏览器版共用同一套后端。
+
+## 已知限制
+
+- `BreezeTTS-2` 的推理签名依赖仓库实际结构；本仓库实现了通用多策略探测，若该仓库使用自定义推理脚本，需要按需补一个引擎。
+- `hf` extras 会拉起 `torch`，首次安装体积较大（建议先 `just env-model mock` 验证链路）。
+- 中文表格在等宽终端里可能对不齐（CJK 宽度问题），不影响功能。
+- 桌面壳首次编译会拉 gpui，耗时较长，且需要系统图形栈依赖。

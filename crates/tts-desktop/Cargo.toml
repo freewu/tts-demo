@@ -1,0 +1,33 @@
+[workspace]
+
+[package]
+name = "tts-desktop"
+description = "TTS Manager 桌面壳（gpui）+ 内嵌 HTTP 服务"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[[bin]]
+name = "tts-desktop"
+path = "src/main.rs"
+
+[features]
+default = []
+# gpui 来自 zed 仓库（未发布到 crates.io）：编译慢、依赖系统图形库，
+# 因此默认关闭。启用：`cargo run --features gpui`
+gpui = ["dep:gpui", "dep:open"]
+
+[dependencies]
+tts-core = { path = "../tts-core" }
+tts-server = { path = "../tts-server" }
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+open = { version = "5", optional = true }
+
+# 跟随 zed 主分支；如需固定版本可加 `rev = "<commit>"`
+gpui = { git = "https://github.com/zed-industries/zed", package = "gpui", optional = true }

@@ -1,0 +1,90 @@
+import type {
+  AppEvent,
+  EnvResponse,
+  ModelsResponse,
+  ModelInfo,
+  SynthResponse,
+} from "./types";
+
+const BASE = import.meta.env.VITE_API_BASE ?? "";
+
+async function toJson<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    let message = `${res.status} ${res.statusText}`;
+    try {
+      const body = await res.json();
+      message = body?.error ?? message;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(message);
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  models(refresh = false): Promise<ModelsResponse> {
+    return fetch(`${BASE}/api/models?refresh=${refresh}`).then(toJson<ModelsResponse>);
+  },
+  model(id: string): Promise<ModelInfo> {
+    return fetch(`${BASE}/api/models/${id}`).then(toJson<ModelInfo>);
+  },
+  prepare(id: string): Promise<unknown> {
+    return fetch(`${BASE}/api/models/${id}/prepare`, { method: "POST" }).then(toJson);
+  },
+  activate(id: string): Promise<unknown> {
+    return fetch(`${BASE}/api/models/${id}/activate`, { method: "POST" }).then(toJson);
+  },
+  deactivate(id: string): Promise<unknown> {
+    return fetch(`${BASE}/api/models/${id}/deactivate`, { method: "POST" }).then(toJson);
+  },
+  deactivateAll(): Promise<unknown> {
+    return fetch(`${BASE}/api/deactivate-all`, { method: "POST" }).then(toJson);
+  },
+  synthesize(payload: {
+    model: string;
+    text: string;
+    voice?: string;
+    speed?: number;
+  }): Promise<SynthResponse> {
+    return fetch(`${BASE}/api/synthesize`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    }).then(toJson<SynthResponse>);
+  },
+  env(): Promise<EnvResponse> {
+    return fetch(`${BASE}/api/env`).then(toJson<EnvResponse>);
+  },
+  setupEnv(model?: string, prepare = false): Promise<unknown> {
+    return fetch(`${BASE}/api/env/setup`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model, prepare }),
+    }).then(toJson);
+  },
+  probe(repo: string, refresh = false): Promise<unknown> {
+    return fetch(`${BASE}/api/hub/${repo}?refresh=${refresh}`).then(toJson);
+  },
+  audioUrl(url: string): string {
+    return `${BASE}${url}`;
+  },
+};
+
+/** 订阅 SSE 事件流，返回取消函数。 */
+export function subscribeEvents(onEvent: (ev: AppEvent) => void): () => void {
+  const source = new EventSource(`${BASE}/api/events`);
+  const handler = (e: MessageEvent) => {
+    try {
+      onEvent(JSON.parse(e.data) as AppEvent);
+    } catch {
+      /* ignore malformed */
+    }
+  };
+  source.addEventListener("event", handler as EventListener);
+  source.onmessage = handler;
+  source.onerror = () => {
+    /* 浏览器会自动重连 */
+  };
+  return () => source.close();
+}

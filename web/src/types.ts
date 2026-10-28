@@ -1,0 +1,125 @@
+export interface Voice {
+  id: string;
+  name?: string;
+  language?: string | null;
+  gender?: string | null;
+}
+
+export interface RepoFile {
+  name: string;
+  bytes?: number | null;
+}
+
+export interface RepoInfo {
+  repo: string;
+  exists: boolean;
+  reachable: boolean;
+  endpoint: string;
+  pipeline_tag?: string | null;
+  library_name?: string | null;
+  tags: string[];
+  files: RepoFile[];
+  total_bytes: number;
+  downloads: number;
+  likes: number;
+  last_modified?: string | null;
+  gated: boolean;
+  private: boolean;
+  error?: string | null;
+}
+
+export interface ModelRuntime {
+  state: "idle" | "preparing" | "ready" | "running" | "error" | string;
+  message?: string | null;
+  updated_at: number;
+  voices: string[];
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  engine: string;
+  repo: string;
+  description: string;
+  languages: string[];
+  voices: Voice[];
+  sample_rate: number;
+  extras: string[];
+  requires_gpu: boolean;
+  size_hint: string;
+  tags: string[];
+  featured: boolean;
+  probe: boolean;
+  runtime: ModelRuntime;
+  active: boolean;
+  installed: boolean;
+  weights_cached: boolean;
+  hub?: RepoInfo | null;
+}
+
+export interface EnvStatus {
+  ready: boolean;
+  tool: string;
+  system_python?: string | null;
+  venv_python?: string | null;
+  extras: string[];
+  modules: string[];
+  message: string;
+}
+
+export interface ModelsResponse {
+  models: ModelInfo[];
+  env: EnvStatus;
+  active?: string | null;
+}
+
+export interface EnvResponse {
+  env: EnvStatus;
+  paths: Record<string, string>;
+  uv?: string | null;
+}
+
+export interface SynthResponse {
+  model: string;
+  voice?: string | null;
+  audio_path: string;
+  audio_url: string;
+  sample_rate: number;
+  duration_ms: number;
+  meta: Record<string, unknown>;
+}
+
+export interface BaseEvent {
+  type: "log" | "progress" | "status" | "env";
+  ts: number;
+}
+
+export interface LogEvent extends BaseEvent {
+  type: "log";
+  source: string;
+  level: string;
+  message: string;
+}
+
+export interface ProgressEvent extends BaseEvent {
+  type: "progress";
+  source: string;
+  stage: string;
+  percent?: number | null;
+  message: string;
+}
+
+export interface StatusEvent extends BaseEvent {
+  type: "status";
+  model: string;
+  state: string;
+  message?: string | null;
+}
+
+export interface EnvEvent extends BaseEvent {
+  type: "env";
+  state: string;
+  message: string;
+}
+
+export type AppEvent = LogEvent | ProgressEvent | StatusEvent | EnvEvent;

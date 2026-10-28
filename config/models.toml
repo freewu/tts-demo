@@ -1,0 +1,86 @@
+# =====================================================================
+# TTS Manager —— 模型注册表
+#
+# 该文件会在启动时被读取；也可以用环境变量 TTS_MODELS_FILE 指向别的文件。
+# 内置的默认清单（crates/tts-core/assets/models.toml）与这里按 id 合并，
+# 本文件中的条目优先。
+#
+# 字段说明
+#   id            唯一标识（URL / 文件名里使用，建议小写 + 连字符）
+#   name          展示名
+#   engine        python worker 里的引擎实现：mock | edge | hf-transformers
+#   repo          HuggingFace 仓库，形如 "owner/name"
+#   extras        python 包的可选依赖组（见 python/pyproject.toml）
+#   probe         启动/准备时是否联网探测 Hub 元数据（文件列表、大小、library）
+#   featured      前端是否置顶展示
+# =====================================================================
+
+[[models]]
+id = "breeze-tts-2"
+name = "BreezeTTS 2"
+engine = "hf-transformers"
+repo = "BreezeBlue/Breeze-TTS-2"
+description = "Breeze 系列第二代语音合成模型（HuggingFace Hub 分发）。首次准备会自动探测仓库结构并下载权重。"
+languages = ["zh", "en"]
+sample_rate = 24000
+extras = ["hf"]
+requires_gpu = false
+size_hint = "首次准备时自动探测"
+featured = true
+probe = true
+tags = ["hub", "transformers", "zero-shot"]
+
+[[models.voices]]
+id = "default"
+name = "默认音色"
+language = "zh"
+
+[[models]]
+id = "edge-tts"
+name = "Edge TTS"
+engine = "edge"
+repo = ""
+description = "微软 Edge 在线语音合成，无需下载权重，适合做基线对比与快速验证。"
+languages = ["zh", "en", "ja"]
+sample_rate = 24000
+extras = ["edge"]
+size_hint = "~0 MB（在线）"
+featured = true
+probe = false
+tags = ["online", "baseline"]
+
+[[models.voices]]
+id = "zh-CN-XiaoxiaoNeural"
+name = "晓晓（女声 / 中文）"
+language = "zh"
+[[models.voices]]
+id = "zh-CN-YunxiNeural"
+name = "云希（男声 / 中文）"
+language = "zh"
+[[models.voices]]
+id = "en-US-AriaNeural"
+name = "Aria（女声 / 英文）"
+language = "en"
+
+[[models]]
+id = "mock"
+name = "Mock 合成器"
+engine = "mock"
+repo = ""
+description = "纯 Python 生成的占位音调，用于在没有网络 / 没有 GPU 的情况下验证整条链路（安装、切换、播放、日志）。"
+languages = ["zh", "en"]
+sample_rate = 22050
+extras = []
+size_hint = "0 MB"
+featured = false
+probe = false
+tags = ["debug"]
+
+[[models.voices]]
+id = "sine"
+name = "正弦音"
+language = "zh"
+[[models.voices]]
+id = "formant"
+name = "共振峰（类人声）"
+language = "zh"
