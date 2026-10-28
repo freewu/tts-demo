@@ -3,6 +3,7 @@
 crates/tts-desktop/Cargo.lock
 node_modules/
 web/dist/
+dist/
 web/.vite/
 .runtime/
 *.log

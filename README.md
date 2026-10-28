@@ -38,6 +38,7 @@
 │   ├── tts-server/             # axum HTTP + SSE + 静态资源托管
 │   ├── tts-cli/                # `tts` 命令行
 │   └── tts-desktop/            # gpui 桌面壳（独立 crate，默认不参与 workspace 构建）
+├── scripts/                    # 跨平台脚本：dev / package / clean / doctor
 ├── python/                     # 内置 worker 源码（RustEmbed 打进二进制）
 │   └── tts_worker/
 │       ├── protocol.py         # JSONL 协议（stdout 防护）
@@ -51,10 +52,32 @@
 前置：Rust（`rustup`）、Node 18+、Python 3.10+、[`just`](https://github.com/casey/just)。
 
 ```bash
+just doctor       # 先自检 rust / node / python / 目录
 just setup        # 装前端依赖 + rustfmt/clippy
 just env          # 创建 venv 并安装 worker（含所有模型 extras）
 just dev          # 后端 :8848 + Vite :5273（打开 http://localhost:5273）
 ```
+
+`just dev` 由 `scripts/dev.py` 驱动：先等 `/api/health` 通过再起 Vite，Ctrl-C 会把两个进程一起收掉
+（`just` 自己会额外打印一行 `error: interrupted by SIGINT`，可忽略）。
+
+### Windows 说明
+
+justfile 在 Windows 上使用 `cmd` 作为配方 shell，**不需要 Git Bash / cygpath**；
+带逻辑的配方（dev / package / clean / doctor）都是 `scripts/*.py`，只要求 `python` 在 PATH 里
+（没有 `python` 时用 `set TTS_PY=py`，`.env` 里写 `TTS_PY=py` 也可以）。
+
+```powershell
+just doctor
+just setup
+just dev
+```
+
+两个常见坑：
+
+- `node_modules` 与平台绑定（rollup / esbuild 的原生包不同）。在 WSL 和 Windows 之间来回跑时先
+  `just web-reinstall`，否则会看到 `Cannot find module '@rollup/rollup-linux-x64-gnu'` 之类的错误。
+- 端口被占用就用 `just dev --port 8850`（或设置 `TTS_PORT`）。
 
 只想先看看效果、不下载任何模型：
 
@@ -71,6 +94,8 @@ just server        # 打开 http://127.0.0.1:8848
 just --list          # 全部命令
 just dev             # 后端 + 前端热更新
 just web-build       # 构建前端到 web/dist
+just web-reinstall   # 重装前端依赖（换平台后必做）
+just doctor          # 环境自检
 just env             # 创建 python 环境（默认装所有 extras）
 just env-model mock  # 只为某个模型装依赖
 just list            # 列出模型及状态

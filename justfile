@@ -1,15 +1,20 @@
-# vim: set ft=make :
+# TTS Manager —— Rust(axum/gpui) + React + 内置 Python 环境
 #
-# TTS Manager —— Rust(gpui) + React + 内置 Python 环境
-# 所有常用入口都收在这里：just --list 查看。
+# 跨平台：Windows 用 cmd，其余用 bash（不依赖 cygpath / Git Bash）。
+# 需要 bash 逻辑的配方都收敛到 scripts/*.py，Windows 下无额外依赖。
+#
+#   just --list      查看全部命令
+#   just doctor      环境自检
 
 set shell := ["bash", "-uc"]
+set windows-shell := ["cmd", "/c"]
 set dotenv-load := true
 
-WEB_DIR := "web"
-SERVER_PORT := env("TTS_PORT", "8848")
-API := "http://127.0.0.1:" + SERVER_PORT
+WEB := "web"
+PORT := env("TTS_PORT", "8848")
+API := "http://127.0.0.1:" + PORT
 DESKTOP_MANIFEST := "crates/tts-desktop/Cargo.toml"
+PY := env("TTS_PY", if os() == "windows" { "python" } else { "python3" })
 
 # ---------------------------------------------------------------- 默认
 
@@ -17,15 +22,24 @@ DESKTOP_MANIFEST := "crates/tts-desktop/Cargo.toml"
 default:
     @just --list --unsorted
 
+# 环境自检（rust / node / python / 目录状态）
+doctor:
+    {{PY}} scripts/doctor.py
+
 # ---------------------------------------------------------------- 依赖
 
-# 安装 Rust 组件 / 前端依赖（幂等）
+# 安装 Rust 组件 + 前端依赖（幂等）
 setup: web-install
     rustup component add rustfmt clippy
 
 # 安装前端依赖
 web-install:
-    cd {{WEB_DIR}} && npm install --no-fund --no-audit
+    cd {{WEB}} && npm install --no-fund --no-audit
+
+# 重装前端依赖（Windows / WSL 来回切换后必做：rollup 等原生包与平台绑定）
+web-reinstall:
+    {{PY}} -c "import shutil;shutil.rmtree('{{WEB}}/node_modules',ignore_errors=True)"
+    cd {{WEB}} && npm install --no-fund --no-audit
 
 # 创建 python venv 并安装 worker（含全部模型依赖，第一次会比较久）
 env:
@@ -38,32 +52,26 @@ env-model model:
 # ---------------------------------------------------------------- 开发
 
 # 一条命令跑起后端 + Vite 前端（Ctrl-C 一起退出）
-dev:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo build -p tts-server
-    TTS_PORT={{SERVER_PORT}} ./target/debug/tts-server --port {{SERVER_PORT}} &
-    SERVER_PID=$!
-    trap 'kill $SERVER_PID 2>/dev/null || true' EXIT INT TERM
-    cd {{WEB_DIR}} && TTS_API={{API}} npm run dev
+dev *ARGS:
+    {{PY}} scripts/dev.py --port {{PORT}} {{ARGS}}
 
 # 只跑后端（会托管 web/dist 与内置占位页）
 server *ARGS:
-    cargo run -p tts-server -- --port {{SERVER_PORT}} {{ARGS}}
+    cargo run -p tts-server -- --port {{PORT}} {{ARGS}}
 
 # 只跑前端（自动代理到 {{API}}）
 web-dev:
-    cd {{WEB_DIR}} && TTS_API={{API}} npm run dev
+    cd {{WEB}} && npm run dev
 
 # 构建前端到 web/dist（后端会直接托管）
 web-build:
-    cd {{WEB_DIR}} && npm run build
+    cd {{WEB}} && npm run build
 
-# gpui 桌面壳（首次会编译 zed 的 gpui，比较慢）
+# gpui 桌面壳（首次会克隆并编译 zed 的 gpui，比较慢）
 desktop *ARGS:
     cargo run --manifest-path {{DESKTOP_MANIFEST}} --features gpui -- {{ARGS}}
 
-# 桌面壳 + 前端构建产物
+# 桌面壳 release + 前端产物
 desktop-build: web-build
     cargo build --release --manifest-path {{DESKTOP_MANIFEST}} --features gpui
 
@@ -81,7 +89,7 @@ prepare model:
 activate model:
     cargo run -p tts-cli -- activate {{model}}
 
-# 释放模型
+# 释放模型（不填则释放全部）
 deactivate model="":
     cargo run -p tts-cli -- deactivate {{model}}
 
@@ -93,9 +101,9 @@ say text model="mock" voice="formant" speed="1.0" out="out.wav":
 tts *ARGS:
     cargo run -p tts-cli -- {{ARGS}}
 
-# 探测 HuggingFace 仓库结构（默认 https://huggingface.co，可用 HF_ENDPOINT 换镜像）
+# 探测 HuggingFace 仓库结构（用 HF_ENDPOINT 可换镜像）
 probe repo="BreezeBlue/Breeze-TTS-2":
-    @curl -s "{{API}}/api/hub/{{repo}}?refresh=true" | python3 -m json.tool
+    {{PY}} -c "import json,sys,urllib.request;print(json.dumps(json.load(urllib.request.urlopen(sys.argv[1])),indent=2,ensure_ascii=False))" "{{API}}/api/hub/{{repo}}?refresh=true"
 
 # ---------------------------------------------------------------- 质量
 
@@ -113,29 +121,21 @@ test:
 
 # 前端类型检查
 web-check:
-    cd {{WEB_DIR}} && npx tsc --noEmit
+    cd {{WEB}} && npx tsc --noEmit
 
 # 全量检查
-check: fmt web-check
-    cargo test --workspace
+check: fmt web-check test
     cargo clippy --workspace --all-targets -- -D warnings
 
 # ---------------------------------------------------------------- 发布
 
-# 构建 release（server + cli，内置 python 源码，可单文件分发）
+# 构建 release（server + cli，内置 python 源码）
 build: web-build
     cargo build --release --workspace
 
 # 打包到 dist/
 package: build
-    #!/usr/bin/env bash
-    set -euo pipefail
-    mkdir -p dist
-    cp target/release/tts target/release/tts-server dist/
-    cp -r web/dist dist/web
-    cp config/models.toml dist/models.toml
-    tar -czf dist/tts-manager-$(date +%Y%m%d).tar.gz -C dist tts tts-server web models.toml
-    ls -lh dist
+    {{PY}} scripts/package.py
 
 # ---------------------------------------------------------------- 清理
 
@@ -143,10 +143,9 @@ package: build
 clean:
     cargo clean
 
-# 全清（含 node_modules / 运行时数据）
+# 全清（含 node_modules / web/dist / dist / .runtime）
 clean-all:
-    rm -rf target crates/tts-desktop/target {{WEB_DIR}}/node_modules {{WEB_DIR}}/dist
-    rm -rf .runtime
+    {{PY}} scripts/clean.py
 
 # 打印运行时信息（数据目录、venv、模型缓存等）
 info:
