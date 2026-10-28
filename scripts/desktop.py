@@ -7,7 +7,7 @@ WSL 里的 `go` 是 Linux 版（只能编出 Linux 二进制，窗口根本不�
 换成 cmd.exe 里那套 Windows Go。Windows 与原生 Linux/macOS 直接透传。
 
 用法：
-    python scripts/desktop.py run      # go run .
+    python scripts/desktop.py run      # 编译（含图标资源）并启动窗口
     python scripts/desktop.py build    # 产物写到 target/
     python scripts/desktop.py check    # gofmt + vet + test
     python scripts/desktop.py vet|test|fmt
@@ -16,6 +16,7 @@ WSL 里的 `go` 是 Linux 版（只能编出 Linux 二进制，窗口根本不�
 from __future__ import annotations
 
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -107,17 +108,58 @@ def exe_suffix() -> str:
     return ".exe" if (os.name == "nt" or _wsl()) else ""
 
 
+def host_target() -> str:
+    """nsgo.yaml 的 target 名：windows_x64 / macos_arm64 / linux_x64 …"""
+    if os.name == "nt" or _wsl():
+        return "windows_x64"
+    machine = platform.machine().lower()
+    arch = "arm64" if machine in ("arm64", "aarch64") else "x64"
+    if sys.platform == "darwin":
+        return f"macos_{arch}"
+    return f"linux_{arch}"
+
+
+def nsgo_build(dest: Path) -> int:
+    """用 `go tool nsgo build` 出包，再把 exe 拷到 dest。
+
+    为什么不直接 `go build`：图标（`nsgo.yaml` 的 `icon.png`）是 nsgo 临时写一个
+    `nsgo_icon_windows_<arch>.syso` 到包里、让 go 链接进去的 —— 手工 `go build`
+    出来的 exe 没有图标，资源管理器/任务栏/托盘全是白板。
+    """
+    target = host_target()
+    if go(["tool", "nsgo", "build", "-target", target]) != 0:
+        return 1
+    built = newest_build(target)
+    if built is None:
+        print(f"[desktop] nsgo build 没产出 {target} 的产物（看上面的日志）", file=sys.stderr)
+        return 1
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, dest)
+    print(f"[desktop] 产物：{dest}（{dest.stat().st_size / 1e6:.1f} MB，图标已内嵌）")
+    return 0
+
+
+def newest_build(target: str) -> Path | None:
+    """`desktop/dist/<name>-<version>-<target>/` 里刚编出来的可执行文件。"""
+    candidates = [
+        p
+        for p in (DESKTOP / "dist").glob(f"*-{target}/*")
+        if p.is_file() and p.stat().st_mode & 0o111 and (exe_suffix() == "" or p.suffix == ".exe")
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: p.stat().st_mtime)
+
+
 def cmd_run() -> int:
-    """编译 dev 版再启动窗口。
+    """编译（走 nsgo，图标才对）再启动窗口。
 
     不用 `go run`：它会留一个中间可执行文件 + 子进程，Ctrl-C 收不干净，
-    窗口崩了也看不出是谁崩的。先 build 到 target/ 再跑，路径好找、日志好贴。
+    窗口崩了也看不出是谁崩的。先出包到 target/ 再跑，路径好找、日志好贴。
     """
-    name = "tts-manager-desktop-dev" + exe_suffix()
-    code = go(["build", "-o", f"../target/{name}", "."])
-    if code != 0:
-        return code
-    exe = ROOT / "target" / name
+    exe = ROOT / "target" / ("tts-manager-desktop-dev" + exe_suffix())
+    if nsgo_build(exe) != 0:
+        return 1
     print(f"[desktop] 启动 {exe}（后端要么已经在跑，要么由它自己拉起）", flush=True)
     if _wsl():
         return _run(["cmd.exe", "/c", _windows_path(exe)])
@@ -125,15 +167,7 @@ def cmd_run() -> int:
 
 
 def cmd_build() -> int:
-    out_dir = ROOT / "target"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    name = "tts-manager-desktop" + exe_suffix()
-    ldflags = "-s -w -H=windowsgui" if exe_suffix() else "-s -w"
-    code = go(["build", "-trimpath", "-ldflags", ldflags, "-o", f"../target/{name}", "."])
-    if code == 0:
-        target = out_dir / name
-        print(f"[desktop] 产物：{target}（{target.stat().st_size / 1e6:.1f} MB）")
-    return code
+    return nsgo_build(ROOT / "target" / ("tts-manager-desktop" + exe_suffix()))
 
 
 def cmd_check() -> int:
