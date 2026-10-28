@@ -6,6 +6,10 @@ desktop/dist/
 desktop/*.test
 dist/
 web/.vite/
+# tsc 的历史产物：vite.config.js 会挡住 vite.config.ts，绝不能留在仓库里
+web/vite.config.js
+web/vite.config.d.ts
+web/*.tsbuildinfo
 .runtime/
 *.log
 /audio/

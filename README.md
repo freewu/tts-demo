@@ -80,7 +80,10 @@ just dev
 
 - `node_modules` 与平台绑定（rollup / esbuild 的原生包不同）。在 WSL 和 Windows 之间来回跑时先
   `just web-reinstall`，否则会看到 `Cannot find module '@rollup/rollup-linux-x64-gnu'` 之类的错误。
-- 端口被占用就用 `just dev --port 8850`（或设置 `TTS_PORT`）。
+- 端口被占用就用 `just dev --port 8850`（或设置 `TTS_PORT`）。Vite 开了 `strictPort`：
+  5273 被占会直接失败而不是悄悄换到 5274（那样浏览器打开的还是旧页面）。
+  在 WSL 里跑 dev 时 node 是 Windows 进程，WSL 的 Ctrl-C 收不掉它，端口会一直占着——
+  `netstat -ano | findstr 5273` 找到 PID 再 `taskkill /F /PID <PID>`。
 
 只想先看看效果、不下载任何模型：
 
