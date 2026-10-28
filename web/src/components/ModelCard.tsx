@@ -22,9 +22,9 @@ function formatBytes(bytes: number): string {
 
 const PREPARE_LABEL: Record<string, string> = {
   downloading: "下载中…",
-  ready: "重新准备",
+  ready: "重新下载",
   partial: "继续下载",
-  missing: "准备",
+  missing: "下载",
 };
 
 function weightsText(w: ModelInfo["weights"] | undefined): string {
@@ -60,7 +60,7 @@ function bytesPair(w: ModelInfo["weights"]): string {
 
 const STATE_LABEL: Record<string, string> = {
   idle: "未加载",
-  preparing: "准备中",
+  preparing: "下载中",
   ready: "已就绪",
   running: "运行中",
   error: "错误",
@@ -149,7 +149,7 @@ export default function ModelCard({
               {weights?.message ||
                 (weights?.state === "partial"
                   ? "下载没完成，点「继续下载」从断点接着下，已下载的不会重复下。"
-                  : "点「准备」会先装依赖再下载权重；下完才能激活。")}
+                  : "点「下载」会先装依赖再下载权重；下完才能启用。")}
             </p>
           )}
         </div>
@@ -172,33 +172,29 @@ export default function ModelCard({
 
       <footer className="card-foot">
         <span className={`state state-${state}`}>
-          {model.active ? "已激活" : STATE_LABEL[state] ?? state}
+          {model.active ? "已启用" : STATE_LABEL[state] ?? state}
           {model.runtime.message ? ` · ${model.runtime.message}` : ""}
         </span>
         <div className="actions">
-          <button
-            className="btn ghost"
-            disabled={busy !== null || downloading}
-            title={downloading ? "下载进行中" : undefined}
-            onClick={() => onPrepare(model.id)}
-          >
-            {PREPARE_LABEL[weights?.state ?? "missing"] ?? "准备"}
-          </button>
-          <button
-            className="btn primary"
-            disabled={busy !== null || model.active || !weightsReady}
-            title={weightsReady ? undefined : "权重没下完，先点「准备」"}
-            onClick={() => onActivate(model.id)}
-          >
-            {model.active ? "使用中" : "切换"}
-          </button>
-          {model.active && (
+          {/* 只给一个动作按钮：没下完「下载」、下完了「启用」、启用中「禁用」 */}
+          {!weightsReady && (
             <button
-              className="btn danger"
-              disabled={busy !== null}
-              onClick={() => onDeactivate(model.id)}
+              className="btn primary"
+              disabled={busy !== null || downloading}
+              title={downloading ? "下载进行中" : undefined}
+              onClick={() => onPrepare(model.id)}
             >
-              卸载
+              {PREPARE_LABEL[weights?.state ?? "missing"] ?? "下载"}
+            </button>
+          )}
+          {weightsReady && !model.active && (
+            <button className="btn primary" disabled={busy !== null} onClick={() => onActivate(model.id)}>
+              启用
+            </button>
+          )}
+          {weightsReady && model.active && (
+            <button className="btn ghost" disabled={busy !== null} onClick={() => onDeactivate(model.id)}>
+              禁用
             </button>
           )}
         </div>

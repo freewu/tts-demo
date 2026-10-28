@@ -23,13 +23,14 @@ func (u *ui) modelsPage() core.Node {
 			)
 		},
 	}
-	return u.pageRoot("模型", "准备权重、激活 worker，随时换一个模型说话",
+	return u.pageRoot("模型", "下载权重 → 启用模型 → 去「合成」说话；启用的模型可以同时有好几个",
 		[]core.Node{u.button(fixed("刷新"), buttonQuiet, func() bool { return u.data().busy != "" }, u.refresh)},
 		body,
 	)
 }
 
 // modelCard 是一张模型卡：状态、来源、参数与操作。
+// 每张卡只有一个动作按钮：没下完「下载」、下完了没启用「启用」、启用中「禁用」。
 // installing 表示这个模型正在装依赖（还没到下载权重那一步）。
 func (u *ui) installing(m ModelInfo) bool {
 	return m.Runtime.State == "preparing" && m.Weights.State != "downloading"
@@ -47,7 +48,7 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 			core.Show{
 				When: func() bool { return item().Active },
 				Then: func(*core.Scope) core.Node {
-					return u.chip(fixed("当前激活"), func() core.Color { return u.pal().Success })
+					return u.chip(fixed("已启用"), func() core.Color { return u.pal().Success })
 				},
 			},
 		}
@@ -57,25 +58,27 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 	weights := func() WeightsStatus { return item().Weights }
 	downloading := func() bool { return weights().State == "downloading" }
 
-	actions := []core.Node{
-		u.button(func() string {
-			switch weights().State {
-			case "downloading":
-				return "下载中…"
-			case "ready":
-				return "重新准备"
-			case "partial":
-				return "继续下载"
-			default:
-				return "准备"
-			}
-		}, buttonQuiet, func() bool { return anyBusy() || downloading() }, func() { u.prepareModel(id) }, "prepare-"+id),
-		u.button(fixed("激活"), buttonPrimary, func() bool {
-			// 权重没下完就不让点：激活只做「加载」，下载走准备
-			return anyBusy() || !weights().Ready()
-		}, func() { u.activateModel(id) }, "activate-"+id),
-		u.button(fixed("停用"), buttonQuiet, func() bool { return u.data().busy != "" || !item().Active }, func() { u.deactivateModel(id) }, "deactivate-"+id),
-	}
+	// 只给一个按钮：权重没下完就「下载」，下完了「启用」，启用中「禁用」。
+	action := core.Dynamic(func(*core.Scope) core.Node {
+		w := weights()
+		switch {
+		case !w.Ready():
+			return u.button(func() string {
+				switch w.State {
+				case "downloading":
+					return "下载中…" + percentSuffix(w.Percent)
+				case "partial":
+					return "继续下载"
+				default:
+					return "下载"
+				}
+			}, buttonPrimary, func() bool { return anyBusy() || downloading() }, func() { u.prepareModel(id) }, "download-"+id)
+		case item().Active:
+			return u.button(fixed("禁用"), buttonQuiet, anyBusy, func() { u.deactivateModel(id) }, "disable-"+id)
+		default:
+			return u.button(fixed("启用"), buttonPrimary, anyBusy, func() { u.activateModel(id) }, "enable-"+id)
+		}
+	})
 
 	return core.View{
 		StyleFunc: func() core.Style {
@@ -150,7 +153,7 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 			core.Show{
 				When: func() bool { return weights().State == "missing" && !u.installing(item()) },
 				Then: func(*core.Scope) core.Node {
-					return u.muted(fixed("权重还没下载，点「准备」会先装依赖再下载；下完才能激活。"), 11)
+					return u.muted(fixed("权重还没下载，点「下载」会先装依赖再下载；下完才能启用。"), 11)
 				},
 			},
 			u.kv("状态", func() string {
@@ -195,7 +198,7 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 				return row(6, chips...)
 			}),
 			core.View{Style: core.Style{Height: core.Pt(2)}},
-			row(8, actions...),
+			row(8, action),
 		},
 	}
 }

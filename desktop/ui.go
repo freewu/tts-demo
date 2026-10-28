@@ -253,6 +253,14 @@ func (u *ui) progressBar(percent *float64, testID ...string) core.Node {
 	}
 }
 
+// percentSuffix 返回「 42%」这种后缀（没有百分比就空着）。
+func percentSuffix(p *float64) string {
+	if p == nil {
+		return ""
+	}
+	return fmt.Sprintf(" %d%%", int(*p))
+}
+
 // weightsText 是「权重」这一行的摘要。
 func (u *ui) weightsText(w WeightsStatus) string {
 	switch w.State {

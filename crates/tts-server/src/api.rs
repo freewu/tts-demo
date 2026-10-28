@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
 use serde::Deserialize;
@@ -86,6 +86,9 @@ pub fn router(core: Arc<Core>) -> Router {
         .route("/health", get(health))
         .route("/info", get(info))
         .route("/models", get(list_models))
+        .route("/settings", get(get_settings).put(put_settings))
+        .route("/history", get(list_history))
+        .route("/history/{file}", delete(delete_history))
         .route("/models/{id}", get(get_model))
         .route("/models/{id}/prepare", post(prepare_model))
         .route("/models/{id}/activate", post(activate_model))
@@ -153,8 +156,72 @@ async fn list_models(
     Ok(Json(json!({
         "models": models,
         "env": env,
+        // 兼容旧调用方：第一个启用的模型
         "active": app.core.active_model(),
+        // 全部启用的模型（合成页在这几个之间切换）
+        "active_models": app.core.active_models(),
     })))
+}
+
+// ---------------------------------------------------------------- 目录设置
+
+async fn get_settings(State(app): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let layout = app.core.layout();
+    Ok(Json(json!({
+        "layout": layout,
+        "models_dir": app.core.paths.models_dir(),
+        "out_dir": app.core.paths.out_dir(),
+        "defaults": {
+            "models_dir": app.core.paths.default_models_dir(),
+            "out_dir": app.core.paths.default_out_dir(),
+        },
+        "root": app.core.paths.root,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct SettingsBody {
+    /// 不传 = 不改；空字符串 = 恢复默认；绝对路径 = 改成它
+    #[serde(default)]
+    models_dir: Option<String>,
+    #[serde(default)]
+    out_dir: Option<String>,
+}
+
+async fn put_settings(
+    State(app): State<Arc<AppState>>,
+    Json(body): Json<SettingsBody>,
+) -> Result<Json<Value>, ApiError> {
+    // None（没传）保持原样，""（空串）恢复默认 —— 判断都在 core 里
+    app.core.update_layout(body.models_dir, body.out_dir)?;
+    get_settings(State(app)).await
+}
+
+// ---------------------------------------------------------------- 生成记录
+
+#[derive(Debug, Deserialize)]
+struct HistoryQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn list_history(
+    State(app): State<Arc<AppState>>,
+    Query(q): Query<HistoryQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let items = app.core.history(q.limit.unwrap_or(200));
+    Ok(Json(json!({
+        "items": items,
+        "out_dir": app.core.paths.out_dir(),
+    })))
+}
+
+async fn delete_history(
+    State(app): State<Arc<AppState>>,
+    Path(file): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    app.core.delete_history(&file)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn get_model(

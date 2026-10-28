@@ -2,7 +2,7 @@
 
 一个可切换 TTS 模型的本地管理器：**Rust（axum 服务端）+ NSGo（Go 原生桌面壳）+ React 前端 + 内置 Python 运行时 + justfile**。
 
-- 一个 UI 里列出所有已注册的 TTS 模型，点一下就能「准备 / 切换 / 卸载」。
+- 一个 UI 里列出所有已注册的 TTS 模型，每张卡只有一个动作按钮：**下载 / 启用 / 禁用**（权重没下完就只给「下载」）。
 - 每个模型的 Python 依赖装在**项目自带的 venv** 里，不污染系统的 Python。
 - worker 以 JSONL 子进程协议运行，模型崩溃不会带崩主进程，切换模型 = 换一个 worker。
 - 首个内置管理的模型：`BreezeBlue/Breeze-TTS-2`；另外附带 `edge-tts`（在线、零权重）和 `mock`（纯 Python，用来离线验证整条链路）。
@@ -40,7 +40,7 @@
 ├── desktop/                    # NSGo 原生桌面壳（独立 Go module，自带后端探测）
 │   └── assets/Icon.png         # 应用图标（scripts/make_icon.py 从 logo.png 生成）
 ├── logo.png                    # 图标源文件（绿色标记，非正方形，脚本会补成正方形）
-├── scripts/                    # 跨平台脚本：dev / package / clean / doctor / make_icon
+├── scripts/                    # 跨平台脚本：dev / desktop / cli / package / clean / doctor / make_icon
 ├── python/                     # 内置 worker 源码（RustEmbed 打进二进制）
 │   └── tts_worker/
 │       ├── protocol.py         # JSONL 协议（stdout 防护）
@@ -56,7 +56,7 @@
 
 ```bash
 just doctor       # 先自检 rust / node / python / 目录
-just setup        # 装前端依赖 + rustfmt/clippy
+just setup        # 装前端依赖（rustfmt/clippy 由 rust-toolchain.toml 固定）
 just env          # 创建 venv 并安装 worker（含所有模型 extras）
 just dev          # 后端 :8848 + Vite :5273，起来后自动打开浏览器
 just desktop      # NSGo 原生窗口（复用同一个后端）
@@ -70,8 +70,13 @@ just desktop      # NSGo 原生窗口（复用同一个后端）
 ### Windows 说明
 
 justfile 在 Windows 上使用 `cmd` 作为配方 shell，**不需要 Git Bash / cygpath**；
-带逻辑的配方（dev / package / clean / doctor）都是 `scripts/*.py`，只要求 `python` 在 PATH 里
-（没有 `python` 时用 `set TTS_PY=py`，`.env` 里写 `TTS_PY=py` 也可以）。
+带逻辑的配方（dev / package / clean / doctor / desktop / **cli**）都是 `scripts/*.py`，
+只要求 `python` 在 PATH 里（没有 `python` 时用 `set TTS_PY=py`，`.env` 里写 `TTS_PY=py` 也可以）。
+
+justfile 里不再有 `cargo run`：`just list/prepare/activate/say/settings/history/python-*`
+统一走 `scripts/cli.py`，它优先用 `target/{release,debug}/tts`（取**较新**的那个），
+没有才退回 `cargo run -p tts-cli`；`just desktop` 缺后端时会自己补一次 `cargo build -p tts-server`。
+Rust 只剩四条「后端自己的事」：`just build / fmt / lint / test`。
 
 ```powershell
 just doctor
@@ -169,9 +174,9 @@ local_dir = "/path/to/weights"
 > `HF_ENDPOINT` 同时用于元数据探测、快照下载和 HF 缓存路径（`runtime/cache/hf`）。
 > 探测失败不会阻塞 UI，模型卡片上会显示原因。
 
-### 权重下载与激活门槛
+### 权重下载与启用门槛
 
-「准备」= 装 python 依赖 + 下载权重，下载过程有进度：worker 逐文件上报
+「下载」= 装 python 依赖 + 下载权重（桌面/Web 上不再有单独的「准备」按钮），下载过程有进度：worker 逐文件上报
 `bytes / total_bytes / files_done / files_total`，Rust 侧聚合成 `/api/models` 里每个模型的
 `weights` 字段，三端（Web / NSGo 桌面壳 / CLI）都能看到进度条或百分比。
 
@@ -180,14 +185,35 @@ local_dir = "/path/to/weights"
 - `weights.state`：`missing`（没开始）· `downloading`（进行中）· `partial`（下了一半）· `ready`（可以激活）。
 - 判定「下完」只认 `$TTS_HOME/models/state/<id>/ready.json`（准备成功时写入，`repo` 与缓存目录要对得上）；
   只看缓存目录存在会在下载中断时误判，之前就是这么踩的。
-- 未就绪时 `POST /api/models/{id}/activate` 返回 **409**，消息里带上「已下载 1.2 GiB / 2.8 GiB（42%），
-  先点准备/继续下载」；`mock`/`edge-tts` 这类没有权重的模型直接算就绪。
+- 未就绪时模型卡**没有「启用」按钮**（不是禁用，是压根不渲染），后端 `POST /api/models/{id}/activate`
+  也返回 **409**，消息里带上「已下载 1.2 GiB / 2.8 GiB（42%），先点下载把权重下完」；
+  `mock`/`edge-tts` 这类没有权重的模型直接算就绪。
 - 下载中断不用重下：huggingface_hub 的 `.incomplete` 文件会续传，UI 上按钮变成「继续下载」，
   进度条读的还是磁盘实际字节。
 - 装依赖那一步没有百分比（`pip` 只吐行日志），卡片上照样有一条**不确定态进度条**（半透明满格），
-  并附「开始准备 · 已 1 分 20 秒」，免得看起来像卡死。
-- 权重没就绪的模型在「合成」页是**禁用**的（选项标「未就绪」、合成按钮不可点），
-  选模型时会自动落到激活中的/第一个就绪的模型上——免得用户点了只换来一次 409。
+  并附「开始下载 · 已 1 分 20 秒」，免得看起来像卡死。
+- 模型现在可以**同时启用多个**：启用只是把 worker 拉起来，不排斥别的模型。
+  「合成」页是一个**下拉**，只列已启用的模型；一个都没启用时直接提示去「模型」页启用。
+- 合成请求本身没有进度事件，所以「合成」页给的是**不确定态进度条 + 已耗时**，完成后自动写进
+  「生成记录」。
+
+### 设置与生成记录
+
+「设置」页（Web 抽屉 / 桌面左侧导航）可以改两个目录，**留空即用默认**：
+
+| 设置项 | 默认 | 说明 |
+| --- | --- | --- |
+| 权重目录 | `$TTS_HOME/models` | 同时作为 `HF_HOME`，换目录后旧权重不会跟过来 |
+| 生成音频目录 | `$TTS_HOME/cache/out` | 产物与 sidecar 都写这里，改完对下一次合成立刻生效 |
+
+改动落在 `$TTS_HOME/config/layout.json`，API 是 `GET/PUT /api/settings`（`null`/不传 = 不动，
+空串 = 恢复默认，相对路径直接报错）。
+
+「生成记录」列出产物目录里的音频（新的在前，最多 200 条），每条带模型 / 音色 / 时间 / 时长 / 体积，
+可以**播放**和**删除**。播放不再依赖后端：桌面壳在 Windows 上走 **MCI（winmm）**，
+wav / mp3 都能放 —— 以前用 `Media.SoundPlayer` 只认 wav，edge-tts 的 mp3 点播放就是「没反应」。
+合成成功时会在音频旁边写一个 `xxx.wav.json` sidecar（模型/音色/文本/采样率/时长），
+没有 sidecar 的老文件照样列出来，只是元信息为空。
 
 ### 添加新模型
 
@@ -204,14 +230,17 @@ local_dir = "/path/to/weights"
 | GET | `/api/models?refresh=true` | 模型列表 + 环境状态（`refresh` 强制重新探测 Hub） |
 | GET | `/api/models/{id}` | 单个模型 |
 | POST | `/api/models/{id}/prepare` | 装依赖 + 下载权重 |
-| POST | `/api/models/{id}/activate` | 切换（必要时自动 prepare） |
+| POST | `/api/models/{id}/activate` | 启用（可同时启用多个；必要时自动 prepare） |
 | POST | `/api/models/{id}/deactivate` | 释放 worker |
-| POST | `/api/deactivate-all` | 释放全部（切换前清场） |
+| POST | `/api/deactivate-all` | 释放全部 |
+| GET · PUT | `/api/settings` | 权重目录 / 产物目录（`""` = 恢复默认） |
+| GET | `/api/history?limit=n` | 生成记录（扫产物目录 + sidecar） |
+| DELETE | `/api/history/{file}` | 删一条记录（音频 + sidecar） |
 | POST | `/api/synthesize` | `{model, text, voice?, speed?}` → 返回 `audio_url` |
 | GET | `/api/env` · POST `/api/env/setup` | 查看 / 准备 Python 环境 |
 | GET | `/api/hub/{owner}/{repo}` | 探测 HF 仓库（文件、体积、结构提示） |
 | GET | `/api/logs` · `/api/events` | 历史日志 / SSE 实时事件 |
-| GET | `/audio/{file}` | 合成的 wav |
+| GET | `/audio/{file}` | 合成的音频（wav / mp3） |
 
 ```bash
 curl -s localhost:8848/api/synthesize -H 'content-type: application/json' \
@@ -225,7 +254,9 @@ tts list [--refresh]        # 模型与状态
 tts info                    # 运行时信息
 tts env [--setup] [--model] # python 环境
 tts prepare <model>         # 装依赖 + 下载权重
-tts activate <model>        # 切换模型
+tts activate <model>        # 启用模型（可同时启用多个）
+tts settings --models-dir D:\tts-models --out-dir D:\tts-out
+tts history --limit 20      # 生成记录
 tts deactivate [<model>]
 tts say "文本" --model mock --voice formant --speed 1.0 -o out.wav
 tts serve --port 8848
@@ -241,7 +272,8 @@ $TTS_HOME/
 ├── python/               # 从二进制里解包出来的 worker 源码
 ├── models/               # 模型权重（可配 HF_HOME 指向别处）
 │   └── state/<id>/ready.json  # 权重下载完成标记，没有它不许激活
-├── cache/{hf,out}/       # HF 缓存、合成结果
+├── cache/{hf,out}/       # HF 缓存、合成结果（可在「设置」页改位置）
+├── config/layout.json    # 自定义权重目录 / 产物目录（没有就是默认）
 ├── logs/                 # 运行日志
 └── config/models.toml    # 用户模型清单（可选）
 ```
@@ -322,13 +354,15 @@ Windows / 原生 Linux / macOS 直接透传系统 `go`（`TTS_GO` 可覆盖）�
 应用只跑一个实例：第二个进程发现端口 47821 上已经是自己人，就把那个窗口叫到前面然后自己退出，
 不会出现两个窗口抢同一个后端；端口被别的程序占着时照常启动，不拦用户。
 
-界面四页：**模型**（准备 / 激活 / 停用、权重下载进度条、状态与 Hub 探测）、**合成**（选模型音色、语速、试听）、
-**Python 环境**（解释器清单、应用内下载、重建 venv）、**日志**（SSE 进度，2 秒刷新）。
+界面六页：**模型**（下载 / 启用 / 禁用、权重下载进度条、状态与 Hub 探测）、
+**合成**（已启用模型下拉、音色、语速、试听 + 合成进度条）、
+**生成记录**（播放 / 删除 / 打开目录）、**Python 环境**（解释器清单、应用内下载、重建 venv）、
+**设置**（权重目录 / 产物目录）、**日志**（SSE 进度，2 秒刷新）。
 测试分三层，默认都跑无头 UI（`nsgotest`）：
 
 | 命令 | 覆盖 |
 | --- | --- |
-| `go test ./...` | 假后端 + 真实交互（列表 / 权重门禁 / 激活 / 合成 / 解释器页） |
+| `go test ./...` | 假后端 + 真实交互（列表 / 权重门禁 / 启用 / 合成进度 / 设置 / 生成记录 / 解释器页） |
 | `TTS_API_PROBE=http://127.0.0.1:8848 go test -run TestReal ./...` | 真实后端契约 + 真实数据渲染 |
 | `TTS_SPAWN_PROBE=1 go test -run TestSpawnRealBackend ./...` | 连不上时自动拉起 `tts-server` 的进程管理 |
 

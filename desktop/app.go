@@ -65,9 +65,11 @@ func (u *ui) sidebar() core.Node {
 					),
 				},
 			},
-			u.navItem("models", "模型", "准备 · 激活 · 切换"),
+			u.navItem("models", "模型", "下载 · 启用 · 禁用"),
 			u.navItem("synth", "合成", "试听与参数"),
+			u.navItem("history", "生成记录", "播放 · 删除 · 目录"),
 			u.navItem("python", "Python 环境", "解释器与 venv"),
+			u.navItem("settings", "设置", "权重与产物目录"),
 			u.navItem("logs", "日志", "进度与错误"),
 			core.View{Style: core.Style{FlexGrow: 1}},
 			u.divider(),
@@ -125,6 +127,10 @@ func (u *ui) content() core.Node {
 				switch u.page.Get() {
 				case "synth":
 					return u.synthPage()
+				case "history":
+					return u.historyPage()
+				case "settings":
+					return u.settingsPage()
 				case "python":
 					return u.pythonPage()
 				case "logs":

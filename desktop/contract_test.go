@@ -81,6 +81,21 @@ func TestRealBackendContract(t *testing.T) {
 		}
 	}
 
+	var settings SettingsResponse
+	if err := cl.do(ctx, "GET", "/api/settings", nil, &settings, 20*time.Second); err != nil {
+		t.Fatalf("/api/settings: %v", err)
+	}
+	if settings.ModelsDir == "" || settings.OutDir == "" || settings.Root == "" {
+		t.Errorf("/api/settings 目录没解析出来: %+v", settings)
+	}
+
+	var history struct {
+		Items []HistoryEntry `json:"items"`
+	}
+	if err := cl.do(ctx, "GET", "/api/history?limit=10", nil, &history, 20*time.Second); err != nil {
+		t.Fatalf("/api/history: %v", err)
+	}
+
 	var logs struct {
 		Events []Event `json:"events"`
 	}
@@ -113,15 +128,18 @@ func TestRealBackendUI(t *testing.T) {
 	app.Find("text:BreezeTTS 2")
 	app.Find("text:hf-transformers")
 
-	// 真实后端上 breeze 的权重通常没下载：卡片写「未下载」，激活按钮禁用
+	// 真实后端上 breeze 的权重通常没下载：卡片写「未下载」，只有「下载」按钮
 	app.Find("text:未下载")
-	if v := app.Find("id:activate-breeze-tts-2"); !v.Props.Disabled {
-		t.Error("breeze 权重没下载，激活按钮却可点")
+	app.Find("id:download-breeze-tts-2")
+	if app.Query("id:enable-breeze-tts-2") != nil {
+		t.Error("权重没下完的模型不该有「启用」按钮")
 	}
-	// mock 没有仓库，权重一栏直接是「无需权重」
-	if app.Find("id:prepare-mock").Props.Disabled {
-		t.Error("mock 的「准备」不该被禁用")
+	// mock 没有仓库，权重直接算就绪 → 出现的是「启用 / 禁用」，不是「下载」
+	app.Find("text:无需权重")
+	if app.Query("id:download-mock") != nil {
+		t.Error("没有仓库的模型不该出现「下载」按钮")
 	}
+	app.Find("id:enable-mock")
 
 	app.Press("text:解释器与 venv")
 	app.WaitFor("text:应用内托管", 5*time.Second)

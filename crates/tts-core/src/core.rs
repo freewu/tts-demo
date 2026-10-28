@@ -226,7 +226,8 @@ pub struct Core {
     workers: AsyncMutex<HashMap<String, Arc<Worker>>>,
     runtime: Mutex<HashMap<String, ModelRuntime>>,
     hub_cache: AsyncMutex<HashMap<String, RepoInfo>>,
-    active: Mutex<Option<String>>,
+    /// 已启用的模型（可同时有多个，合成页在它们之间切换）。
+    active: Mutex<Vec<String>>,
     /// 串行化 python 依赖安装，避免并发 pip 打架。
     install_lock: AsyncMutex<()>,
     /// 正在准备的模型（防止重复点击触发两份下载）。
@@ -282,7 +283,7 @@ impl Core {
             workers: AsyncMutex::new(HashMap::new()),
             runtime: Mutex::new(HashMap::new()),
             hub_cache: AsyncMutex::new(HashMap::new()),
-            active: Mutex::new(None),
+            active: Mutex::new(Vec::new()),
             install_lock: AsyncMutex::new(()),
             preparing: Mutex::new(HashSet::new()),
         });
@@ -340,19 +341,21 @@ impl Core {
                             core.events.info(
                                 "hub",
                                 format!(
-                                    "{} 可达：{} 个文件，{}",
+                                    "{} 可达：{} 个文件，{}（端点 {}）",
                                     repo,
                                     info.files.len(),
-                                    info.structure_hint()
+                                    info.structure_hint(),
+                                    info.endpoint
                                 ),
                             );
                         } else {
                             core.events.warn(
                                 "hub",
                                 format!(
-                                    "{} 探测失败：{}",
+                                    "{} 探测失败：{}（端点 {}；可用 HF_ENDPOINT 指定镜像）",
                                     repo,
-                                    info.error.unwrap_or_else(|| "未知原因".into())
+                                    info.error.unwrap_or_else(|| "未知原因".into()),
+                                    info.endpoint
                                 ),
                             );
                         }
@@ -390,17 +393,18 @@ impl Core {
             .unwrap_or_default()
     }
 
-    pub fn active_model(&self) -> Option<String> {
+    /// 已启用的模型（按启用顺序）。
+    pub fn active_models(&self) -> Vec<String> {
         self.active.lock().unwrap().clone()
     }
 
+    /// 第一个启用的模型，给「当前用哪个」的旧调用方。
+    pub fn active_model(&self) -> Option<String> {
+        self.active.lock().unwrap().first().cloned()
+    }
+
     pub fn is_active(&self, id: &str) -> bool {
-        self.active
-            .lock()
-            .unwrap()
-            .as_deref()
-            .map(|a| a == id)
-            .unwrap_or(false)
+        self.active.lock().unwrap().iter().any(|a| a == id)
     }
 
     // -------------------------------------------------------- python 版本管理
@@ -682,7 +686,7 @@ impl Core {
         }
         let info = match self.hub.model_info(repo).await {
             Ok(info) => info,
-            Err(err) => RepoInfo::failure(repo, self.hub.endpoint(), err.to_string()),
+            Err(err) => RepoInfo::failure(repo, &self.hub.endpoint(), err.to_string()),
         };
         self.hub_cache
             .lock()
@@ -825,21 +829,23 @@ impl Core {
                     self.events.info(
                         id,
                         format!(
-                            "Hub 仓库可达：{}（{}，{} 个文件，{}）",
+                            "Hub 仓库可达：{}（{}，{} 个文件，{}，端点 {}）",
                             spec.repo,
                             info.pipeline_tag
                                 .clone()
                                 .unwrap_or_else(|| "未知任务".into()),
                             info.files.len(),
-                            info.structure_hint()
+                            info.structure_hint(),
+                            info.endpoint
                         ),
                     );
                 } else {
                     self.events.warn(
                         id,
                         format!(
-                            "Hub 探测失败：{}（可通过 HF_ENDPOINT 指向镜像）",
-                            info.error.unwrap_or_else(|| "未知原因".into())
+                            "Hub 探测失败：{}（端点 {}；可用 HF_ENDPOINT 指定镜像）",
+                            info.error.unwrap_or_else(|| "未知原因".into()),
+                            info.endpoint
                         ),
                     );
                 }
@@ -848,7 +854,15 @@ impl Core {
 
         // 用 worker 的 prefetch 命令下载权重，成功后立即退出释放内存
         self.set_state(id, "preparing", Some("下载权重".into()));
-        let worker = match Worker::spawn(&spec, &self.env, &self.paths, self.events.clone()).await {
+        let worker = match Worker::spawn(
+            &spec,
+            &self.env,
+            &self.paths,
+            self.events.clone(),
+            Some(self.hub.endpoint()),
+        )
+        .await
+        {
             Ok(w) => w,
             Err(err) => {
                 let msg = format!("启动 worker 失败: {err}");
@@ -880,7 +894,7 @@ impl Core {
         }
     }
 
-    /// 切换到指定模型：停掉其它 worker，加载当前模型。
+    /// 启用一个模型：加载它的 worker。已启用的模型互不影响，可以同时开着。
     pub async fn activate(&self, id: &str) -> Result<ModelRuntime> {
         if self.is_active(id) {
             if let Some(worker) = self.workers.lock().await.get(id) {
@@ -905,10 +919,10 @@ impl Core {
                     "{} 还不能激活：{}。先在「模型」页点「{}」把权重下完。",
                     spec.name,
                     weights.describe(),
-                    if weights.state == "missing" {
-                        "准备"
-                    } else {
+                    if weights.state == "partial" {
                         "继续下载"
+                    } else {
+                        "下载"
                     }
                 ),
             }));
@@ -928,22 +942,28 @@ impl Core {
                 model: spec.id.clone(),
                 message: if !env.ready {
                     format!(
-                        "{} 还不能激活：python 环境还没准备好，先在「模型」页点「准备」（会建 venv 并装依赖）。",
+                        "{} 还不能激活：python 环境还没准备好，先在「模型」页点「下载」（会顺手建 venv 并装依赖）。",
                         spec.name
                     )
                 } else {
                     format!(
-                        "{} 还不能激活：缺少 python 依赖 {:?}，先在「模型」页点「准备」。",
+                        "{} 还不能激活：缺少 python 依赖 {:?}，先在「模型」页点「下载」。",
                         spec.name, missing
                     )
                 },
             }));
         }
 
-        self.deactivate_all().await;
-
         self.set_state(id, "preparing", Some("加载模型".into()));
-        let worker = match Worker::spawn(&spec, &self.env, &self.paths, self.events.clone()).await {
+        let worker = match Worker::spawn(
+            &spec,
+            &self.env,
+            &self.paths,
+            self.events.clone(),
+            Some(self.hub.endpoint()),
+        )
+        .await
+        {
             Ok(w) => w,
             Err(err) => {
                 let msg = format!("启动 worker 失败: {err}");
@@ -971,7 +991,12 @@ impl Core {
                     }
                     entry.updated_at = now_ms();
                 }
-                *self.active.lock().unwrap() = Some(id.to_string());
+                {
+                    let mut active = self.active.lock().unwrap();
+                    if !active.iter().any(|a| a == id) {
+                        active.push(id.to_string());
+                    }
+                }
                 self.workers.lock().await.insert(id.to_string(), worker);
                 self.set_state(id, "running", Some("已激活".into()));
                 Ok(self.state_of(id))
@@ -990,13 +1015,8 @@ impl Core {
         if let Some(worker) = worker {
             worker.shutdown().await;
         }
-        {
-            let mut active = self.active.lock().unwrap();
-            if active.as_deref() == Some(id) {
-                *active = None;
-            }
-        }
-        self.set_state(id, "idle", Some("已释放".into()));
+        self.active.lock().unwrap().retain(|a| a != id);
+        self.set_state(id, "idle", Some("已禁用".into()));
         Ok(())
     }
 
@@ -1007,9 +1027,9 @@ impl Core {
         };
         for (id, worker) in workers {
             worker.shutdown().await;
-            self.set_state(&id, "idle", Some("已切换到其它模型".into()));
+            self.set_state(&id, "idle", Some("已禁用".into()));
         }
-        *self.active.lock().unwrap() = None;
+        self.active.lock().unwrap().clear();
     }
 
     pub async fn synthesize(&self, req: SynthRequest) -> Result<SynthResponse> {
@@ -1064,6 +1084,19 @@ impl Core {
 
         self.set_state(&spec.id, "running", Some("已激活".into()));
 
+        let response_meta = crate::history::HistoryMeta {
+            model: Some(spec.id.clone()),
+            voice: voice.clone(),
+            text: Some(req.text.clone()),
+            sample_rate: Some(result.sample_rate),
+            duration_ms: Some(result.duration_ms),
+        };
+        // 写不进 sidecar 不算合成失败：音频本身是好的
+        if let Err(err) = crate::history::record(&path, &response_meta) {
+            self.events
+                .warn("history", format!("生成记录写入失败：{err}"));
+        }
+
         Ok(SynthResponse {
             model: spec.id.clone(),
             voice,
@@ -1075,6 +1108,61 @@ impl Core {
         })
     }
 
+    // ---------------------------------------------------------- 目录设置
+
+    /// 当前的目录布局（「设置」页）。
+    pub fn layout(&self) -> crate::paths::Layout {
+        self.paths.layout()
+    }
+
+    /// 改目录。空字符串表示恢复默认值。
+    pub fn update_layout(
+        &self,
+        models_dir: Option<String>,
+        out_dir: Option<String>,
+    ) -> Result<crate::paths::Layout> {
+        let current = self.layout();
+        let pick = |given: Option<String>, now: Option<std::path::PathBuf>| match given {
+            None => now,
+            Some(text) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(std::path::PathBuf::from(text))
+                }
+            }
+        };
+        let layout = crate::paths::Layout {
+            models_dir: pick(models_dir, current.models_dir),
+            out_dir: pick(out_dir, current.out_dir),
+        };
+        let saved = self.paths.set_layout(layout)?;
+        self.events.info(
+            "settings",
+            format!(
+                "目录已更新：权重 {}，产物 {}",
+                self.paths.models_dir().display(),
+                self.paths.out_dir().display()
+            ),
+        );
+        Ok(saved)
+    }
+
+    // ---------------------------------------------------------- 生成记录
+
+    /// 最近的生成记录（新的在前）。
+    pub fn history(&self, limit: usize) -> Vec<crate::history::HistoryEntry> {
+        crate::history::list(&self.paths, limit)
+    }
+
+    /// 删掉一条生成记录。
+    pub fn delete_history(&self, file: &str) -> Result<()> {
+        crate::history::remove(&self.paths, file)?;
+        self.events.info("history", format!("已删除 {file}"));
+        Ok(())
+    }
+
     /// 运行期信息（给 UI 的“关于”面板）。
     pub fn info(&self) -> serde_json::Value {
         serde_json::json!({
@@ -1082,7 +1170,7 @@ impl Core {
             "catalogSources": self.catalog.sources(),
             "hfEndpoint": self.hub.endpoint(),
             "paths": self.paths.describe().into_iter().collect::<HashMap<_, _>>(),
-            "active": self.active_model(),
+            "active": self.active_models(),
         })
     }
 }
@@ -1178,8 +1266,8 @@ mod tests {
             not_ready.message
         );
         assert!(
-            not_ready.message.contains("继续下载"),
-            "{}",
+            not_ready.message.contains("下载"),
+            "提示里要指出下一步是「下载」：{}",
             not_ready.message
         );
 

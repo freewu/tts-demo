@@ -1,6 +1,8 @@
 import type {
   AppEvent,
   EnvResponse,
+  HistoryResponse,
+  SettingsResponse,
   ModelsResponse,
   ModelInfo,
   PythonResponse,
@@ -54,6 +56,23 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
     }).then(toJson<SynthResponse>);
+  },
+  settings(): Promise<SettingsResponse> {
+    return fetch(`${BASE}/api/settings`).then(toJson<SettingsResponse>);
+  },
+  /** 不传 = 不改；空字符串 = 恢复默认 */
+  saveSettings(layout: { models_dir?: string; out_dir?: string }): Promise<SettingsResponse> {
+    return fetch(`${BASE}/api/settings`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(layout),
+    }).then(toJson<SettingsResponse>);
+  },
+  history(limit = 100): Promise<HistoryResponse> {
+    return fetch(`${BASE}/api/history?limit=${limit}`).then(toJson<HistoryResponse>);
+  },
+  deleteHistory(file: string): Promise<unknown> {
+    return fetch(`${BASE}/api/history/${encodeURIComponent(file)}`, { method: "DELETE" }).then(toJson);
   },
   env(): Promise<EnvResponse> {
     return fetch(`${BASE}/api/env`).then(toJson<EnvResponse>);

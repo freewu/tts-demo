@@ -157,6 +157,40 @@ type PythonReport struct {
 	Message      string            `json:"message"`
 }
 
+// DirPair 是两个目录的实际路径（服务端解析后的）。
+type DirPair struct {
+	ModelsDir string `json:"models_dir"`
+	OutDir    string `json:"out_dir"`
+}
+
+// LayoutSettings 是用户配置的目录（null = 用默认值）。
+type LayoutSettings struct {
+	ModelsDir *string `json:"models_dir"`
+	OutDir    *string `json:"out_dir"`
+}
+
+// SettingsResponse 是 GET /api/settings 的返回。
+type SettingsResponse struct {
+	Layout   LayoutSettings `json:"layout"`
+	DirPair                 // 生效中的目录（models_dir / out_dir）
+	Defaults DirPair        `json:"defaults"`
+	Root     string         `json:"root"`
+}
+
+// HistoryEntry 是一条生成记录（/api/history）。
+type HistoryEntry struct {
+	File       string  `json:"file"`
+	Path       string  `json:"path"`
+	AudioURL   string  `json:"audio_url"`
+	Bytes      uint64  `json:"bytes"`
+	CreatedAt  uint64  `json:"created_at"`
+	Model      *string `json:"model"`
+	Voice      *string `json:"voice"`
+	Text       *string `json:"text"`
+	SampleRate *uint32 `json:"sample_rate"`
+	DurationMS *uint64 `json:"duration_ms"`
+}
+
 // SynthResult 是一次合成的结果。
 type SynthResult struct {
 	Model      string  `json:"model"`

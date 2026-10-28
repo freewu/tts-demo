@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"sync/atomic"
 	"time"
@@ -28,11 +29,14 @@ type store struct {
 	py        *PythonReport
 	versions  []string
 	logs      []logLine
+	settings  *SettingsResponse
+	history   []HistoryEntry
 	result    *SynthResult
 	connected bool
 	status    string
 	connErr   string
 	busy      string
+	busySince uint64
 	notice    string
 	err       string
 }
@@ -49,7 +53,10 @@ type ui struct {
 	draft *core.Signal[string]
 	voice *core.Signal[string]
 	speed *core.Signal[float32]
-	ver   *core.Signal[string]
+	// 设置页里正在编辑的两个目录（空 = 用默认）
+	modelsDir *core.Signal[string]
+	outDir    *core.Signal[string]
+	ver       *core.Signal[string]
 
 	refreshing atomic.Bool
 }
@@ -66,7 +73,10 @@ func newUI(cx *core.Scope) *ui {
 		draft: core.NewSignal(cx, ""),
 		voice: core.NewSignal(cx, ""),
 		speed: core.NewSignal(cx, float32(1)),
-		ver:   core.NewSignal(cx, ""),
+
+		modelsDir: core.NewSignal(cx, ""),
+		outDir:    core.NewSignal(cx, ""),
+		ver:       core.NewSignal(cx, ""),
 	}
 	cx.Cleanup(stopServer)
 	return u
@@ -92,6 +102,9 @@ func (u *ui) post(fn func()) {
 	})
 }
 
+// nowMilli 是当前的毫秒时间戳（进度条算「已经跑了多久」）。
+func nowMilli() uint64 { return uint64(time.Now().UnixMilli()) }
+
 // ---------------------------------------------------------------- 拉取数据
 
 func (u *ui) refresh() {
@@ -112,6 +125,12 @@ func (u *ui) refresh() {
 			Events []Event `json:"events"`
 		}
 		_ = u.cl.do(ctx, http.MethodGet, "/api/logs?limit=400", nil, &logs, 10*time.Second)
+		var settings SettingsResponse
+		settingsErr := u.cl.do(ctx, http.MethodGet, "/api/settings", nil, &settings, 10*time.Second)
+		var history struct {
+			Items []HistoryEntry `json:"items"`
+		}
+		_ = u.cl.do(ctx, http.MethodGet, "/api/history?limit=100", nil, &history, 10*time.Second)
 		u.post(func() {
 			if err != nil {
 				u.st.connected = false
@@ -125,12 +144,16 @@ func (u *ui) refresh() {
 			u.st.models = res.Models
 			u.st.env = res.Env
 			u.applyLogs(logs.Events)
+			if settingsErr == nil {
+				u.applySettings(settings)
+			}
+			u.st.history = history.Items
 			u.pickModel(res.Active)
 		})
 	}()
 }
 
-// pickModel 在没选模型时挑一个「能用的」：激活中 > 第一个权重就绪的 > 第一个。
+// pickModel 在没选模型时挑一个「能用的」：已启用 > 第一个权重就绪的 > 第一个。
 // 权重没下完的模型选中了也只能换来一次失败，所以不优先选它。
 func (u *ui) pickModel(active *string) {
 	if u.model.Get() != "" {
@@ -140,7 +163,7 @@ func (u *ui) pickModel(active *string) {
 		// 之前选的模型权重没了（被删/换版本），落到能用的那个
 	}
 	if active != nil {
-		if m, ok := u.modelByID(*active); ok && m.Weights.Ready() {
+		if m, ok := u.modelByID(*active); ok && m.Weights.Ready() && m.Active {
 			u.model.Set(*active)
 			return
 		}
@@ -273,6 +296,7 @@ func (u *ui) fetchVersions() {
 func (u *ui) action(busy string, fn func(ctx context.Context) (string, error)) {
 	u.post(func() {
 		u.st.busy = busy
+		u.st.busySince = nowMilli()
 		u.st.err = ""
 		u.st.notice = ""
 	})
@@ -282,6 +306,7 @@ func (u *ui) action(busy string, fn func(ctx context.Context) (string, error)) {
 		msg, err := fn(ctx)
 		u.post(func() {
 			u.st.busy = ""
+			u.st.busySince = 0
 			if err != nil {
 				u.st.err = err.Error()
 				return
@@ -291,6 +316,113 @@ func (u *ui) action(busy string, fn func(ctx context.Context) (string, error)) {
 			}
 		})
 		u.refresh()
+	}()
+}
+
+// ---------------------------------------------------------------- 设置
+
+// applySettings 把服务端返回的目录同步到界面（编辑框只在首次加载时填）。
+func (u *ui) applySettings(res SettingsResponse) {
+	first := u.st.settings == nil
+	u.st.settings = &res
+	if !first {
+		return
+	}
+	if res.Layout.ModelsDir != nil {
+		u.modelsDir.Set(*res.Layout.ModelsDir)
+	}
+	if res.Layout.OutDir != nil {
+		u.outDir.Set(*res.Layout.OutDir)
+	}
+}
+
+// refreshSettings 只重拉目录设置（保存后立刻能看到生效路径）。
+func (u *ui) refreshSettings() {
+	go func() {
+		ctx, cancel := context.WithTimeout(u.ctx, 15*time.Second)
+		defer cancel()
+		var res SettingsResponse
+		err := u.cl.do(ctx, http.MethodGet, "/api/settings", nil, &res, 12*time.Second)
+		u.post(func() {
+			if err != nil {
+				u.st.err = err.Error()
+				return
+			}
+			u.st.settings = &res
+		})
+	}()
+}
+
+func (u *ui) saveSettings() {
+	modelsDir, outDir := u.modelsDir.Get(), u.outDir.Get()
+	u.action("保存设置", func(ctx context.Context) (string, error) {
+		body := map[string]any{"models_dir": modelsDir, "out_dir": outDir}
+		var res SettingsResponse
+		if err := u.cl.do(ctx, http.MethodPut, "/api/settings", body, &res, 20*time.Second); err != nil {
+			return "", err
+		}
+		u.post(func() { u.st.settings = &res })
+		return "目录已更新：" + res.DirPair.ModelsDir + " · " + res.DirPair.OutDir, nil
+	})
+}
+
+func (u *ui) resetSettings() {
+	u.action("恢复默认目录", func(ctx context.Context) (string, error) {
+		// 空字符串 = 恢复默认目录（null 在服务端表示「别动」）
+		body := map[string]string{"models_dir": "", "out_dir": ""}
+		var res SettingsResponse
+		if err := u.cl.do(ctx, http.MethodPut, "/api/settings", body, &res, 20*time.Second); err != nil {
+			return "", err
+		}
+		u.post(func() {
+			u.st.settings = &res
+			u.modelsDir.Set("")
+			u.outDir.Set("")
+		})
+		return "已恢复默认目录", nil
+	})
+}
+
+// ---------------------------------------------------------------- 生成记录
+
+func (u *ui) refreshHistory() {
+	go func() {
+		ctx, cancel := context.WithTimeout(u.ctx, 15*time.Second)
+		defer cancel()
+		var res struct {
+			Items []HistoryEntry `json:"items"`
+		}
+		err := u.cl.do(ctx, http.MethodGet, "/api/history?limit=100", nil, &res, 12*time.Second)
+		u.post(func() {
+			if err != nil {
+				u.st.err = err.Error()
+				return
+			}
+			u.st.history = res.Items
+		})
+	}()
+}
+
+func (u *ui) deleteHistory(file string) {
+	u.action("删除 "+file, func(ctx context.Context) (string, error) {
+		err := u.cl.do(ctx, http.MethodDelete, "/api/history/"+url.PathEscape(file), nil, nil, 20*time.Second)
+		u.refreshHistory()
+		return "已删除 " + file, err
+	})
+}
+
+// playEntry 播放一条历史记录。
+func (u *ui) playEntry(entry HistoryEntry) {
+	path := entry.Path
+	go func() {
+		err := playAudio(path)
+		u.post(func() {
+			if err != nil {
+				u.st.err = "播放失败: " + err.Error()
+				return
+			}
+			u.st.notice = "正在播放 " + entry.File
+		})
 	}()
 }
 
@@ -327,7 +459,7 @@ func (u *ui) synthesize() {
 	// 权重没下完就别发请求了，直接告诉用户去哪儿点
 	if m, ok := u.modelByID(id); ok && !m.Weights.Ready() {
 		u.post(func() {
-			u.st.err = m.Name + " 还没就绪（权重没下完），先去「模型」页点「准备」"
+			u.st.err = m.Name + " 还没就绪（权重没下完），先去「模型」页点「下载」"
 		})
 		return
 	}

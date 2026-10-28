@@ -88,11 +88,12 @@ impl Worker {
         env: &PythonEnv,
         paths: &Paths,
         events: EventBus,
+        hf_endpoint: Option<String>,
     ) -> Result<Arc<Worker>> {
         if !env.venv_python().exists() {
             bail!("python 环境未就绪：{} 不存在", env.venv_python().display());
         }
-        let mut cmd = env.worker_command(spec, paths);
+        let mut cmd = env.worker_command(spec, paths, hf_endpoint.as_deref());
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -134,7 +134,41 @@ export interface PythonVersionsResponse {
 export interface ModelsResponse {
   models: ModelInfo[];
   env: EnvStatus;
+  /** 第一个启用的模型（兼容旧调用方） */
   active?: string | null;
+  /** 全部启用的模型：合成页在这几个之间切换 */
+  active_models?: string[];
+}
+
+export interface DirPair {
+  models_dir: string;
+  out_dir: string;
+}
+
+export interface SettingsResponse {
+  layout: { models_dir?: string | null; out_dir?: string | null };
+  models_dir: string;
+  out_dir: string;
+  defaults: DirPair;
+  root: string;
+}
+
+export interface HistoryEntry {
+  file: string;
+  path: string;
+  audio_url: string;
+  bytes: number;
+  created_at: number;
+  model?: string | null;
+  voice?: string | null;
+  text?: string | null;
+  sample_rate?: number | null;
+  duration_ms?: number | null;
+}
+
+export interface HistoryResponse {
+  items: HistoryEntry[];
+  out_dir: string;
 }
 
 export interface EnvResponse {

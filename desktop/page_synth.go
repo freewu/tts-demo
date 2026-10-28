@@ -11,72 +11,137 @@ func (u *ui) synthPage() core.Node {
 	body := scrollList([]core.Node{
 		u.modelPicker(),
 		u.synthForm(),
+		u.synthProgress(),
 		u.resultCard(),
 	})
-	return u.pageRoot("合成", "选模型、挑音色、写一段话，然后播放", nil, body)
+	return u.pageRoot("合成", "在已启用的模型之间切换，挑音色、写一段话，然后播放", nil, body)
 }
 
-// modelPicker 是模型选择条。
+// enabledModels 只返回「已启用」的模型：合成页只在这几个之间切换。
+func (u *ui) enabledModels() []ModelInfo {
+	out := make([]ModelInfo, 0, len(u.st.models))
+	for _, m := range u.data().models {
+		if m.Active {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (u *ui) modelByIDIn(list []ModelInfo, id string) (ModelInfo, bool) {
+	for _, m := range list {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return ModelInfo{}, false
+}
+
+// modelPicker 是一个下拉：只列「已启用」的模型，选中的立刻生效。
 func (u *ui) modelPicker() core.Node {
+	current := func() ModelInfo {
+		if m, ok := u.modelByIDIn(u.enabledModels(), u.model.Get()); ok {
+			return m
+		}
+		if list := u.enabledModels(); len(list) > 0 {
+			return list[0]
+		}
+		return ModelInfo{}
+	}
+	label := func() string {
+		m := current()
+		if m.ID == "" {
+			return "还没有启用的模型"
+		}
+		return m.Name + "  ▾"
+	}
+
 	return u.card(14,
 		row(8,
 			u.strong(fixed("模型"), 14, func() core.Color { return u.pal().Text }),
-			u.muted(fixed("点击切换当前使用的模型（权重没下完的模型不能选，先去「模型」页准备）"), 11),
+			u.muted(fixed("只有「已启用」的模型会出现在这里；去「模型」页下载/启用/禁用"), 11),
 		),
-		core.Each(
-			func() []ModelInfo { return u.data().models },
-			func(m ModelInfo) string { return m.ID },
-			func(_ *core.Scope, item func() ModelInfo, _ func() int) core.Node {
-				selected := func() bool { return u.model.Get() == item().ID }
-				// 权重没下完的模型不许选：选了也是个必然失败的请求
-				usable := func() bool { return item().Weights.Ready() }
-				return base.Button{
-					Selected: selected,
-					Label:    item().Name,
-					TestID:   "pick-" + item().ID,
-					Disabled: func() bool { return !usable() },
-					OnPress:  func(core.PressEvent) { u.pickVoiceFor(item().ID) },
-					StyleFunc: func() core.Style {
-						p := u.pal()
-						s := core.Style{
-							Padding:      core.Symmetric(6, 12),
-							CornerRadius: 999,
-							BorderWidth:  1,
-							BorderColor:  p.Border,
-							Background:   p.Background,
-							Hover:        &core.Style{Background: p.SurfaceHover},
-						}
-						if selected() {
-							s.BorderColor = p.Accent
-							s.Background = p.Accent.Faded(0.14)
-						}
-						if !usable() {
-							s.Opacity = core.Alpha(0.45)
-						}
-						return s
-					},
-					Children: []core.Node{core.Text{
-						ContentFunc: func() string {
-							if usable() {
-								return item().Name
-							}
-							return item().Name + "（未就绪）"
+		core.Show{
+			When: func() bool { return len(u.enabledModels()) > 0 },
+			Then: func(*core.Scope) core.Node {
+				items := make([]core.Node, 0, len(u.enabledModels()))
+				for _, m := range u.enabledModels() {
+					id, name := m.ID, m.Name
+					selected := func() bool { return u.model.Get() == id }
+					items = append(items, base.MenuItem{
+						TestID: "pick-" + id,
+						Label:  name,
+						OnSelect: func() {
+							u.pickVoiceFor(id)
 						},
 						StyleFunc: func() core.Style {
-							c := u.pal().Text
-							if selected() {
-								c = u.pal().Accent
+							p := u.pal()
+							s := core.Style{
+								Padding:      core.Symmetric(7, 12),
+								CornerRadius: 8,
+								Hover:        &core.Style{Background: p.SurfaceHover},
 							}
-							return core.Style{FontSize: 13, Color: c, FontWeight: core.FontWeightMedium}
+							if selected() {
+								s.Background = p.Accent.Faded(0.16)
+							}
+							return s
 						},
-					}},
+						Children: []core.Node{core.Text{
+							ContentFunc: fixed(name),
+							StyleFunc: func() core.Style {
+								c := u.pal().Text
+								if selected() {
+									c = u.pal().Accent
+								}
+								return core.Style{FontSize: 13, Color: c}
+							},
+						}},
+					})
+				}
+				return base.Menu{
+					TestID:    "synth-model",
+					Placement: core.PlaceBottom,
+					// 触发器就是整块「下拉框」本身：Menu 的包装层负责响应点击，
+					// 里面再嵌一个按钮会把点击吞掉（点不开）。
+					StyleFunc: func() core.Style {
+						p := u.pal()
+						return core.Style{
+							Padding:      core.Symmetric(7, 12),
+							CornerRadius: 9,
+							BorderWidth:  1,
+							Background:   p.Surface,
+							BorderColor:  p.Border,
+							Hover:        &core.Style{Background: p.SurfaceHover},
+						}
+					},
+					Trigger: core.Text{
+						ContentFunc: label,
+						StyleFunc: func() core.Style {
+							return core.Style{FontSize: 13, Color: u.pal().Text, FontWeight: core.FontWeightMedium}
+						},
+					},
+					PopupStyle: core.Style{
+						Padding:      core.All(6),
+						CornerRadius: 10,
+						BorderWidth:  1,
+						BorderColor:  u.pal().Border,
+						Background:   u.pal().Surface,
+						Gap:          2,
+					},
+					Children: items,
 				}
 			},
-		),
+			Else: func(*core.Scope) core.Node {
+				return row(10,
+					u.muted(fixed("一个都没启用：先去「模型」页点「启用」（权重没下完就先「下载」）。"), 12),
+					u.button(fixed("去模型页"), buttonPrimary, nil, func() { u.page.Set("models") }, "synth-goto-models"),
+				)
+			},
+		},
 	)
 }
 
-// selectedReady 当前选中的模型权重是否就绪（能不能拿来合成）。
+// selectedReady 当前选中的模型是不是「已启用」且权重就绪（能不能拿来合成）。
 func (u *ui) selectedReady() bool {
 	id := u.model.Get()
 	if id == "" {
@@ -84,7 +149,10 @@ func (u *ui) selectedReady() bool {
 		return true
 	}
 	m, ok := u.modelByID(id)
-	return !ok || m.Weights.Ready()
+	if !ok {
+		return true
+	}
+	return m.Active && m.Weights.Ready()
 }
 
 // pickVoiceFor 切模型时顺手把音色重置成该模型的第一个。
@@ -197,14 +265,37 @@ func (u *ui) synthForm() core.Node {
 		row(14,
 			speed,
 			core.View{Style: core.Style{FlexGrow: 1}},
-			u.button(fixed("合成并试听"), buttonPrimary, func() bool {
-				// 权重没就绪的模型点了也是 409，直接禁用
+			u.button(func() string {
+				if u.data().busy != "" {
+					return "合成中…"
+				}
+				return "合成并试听"
+			}, buttonPrimary, func() bool {
+				// 权重没就绪 / 没启用的模型点了也是 409，直接禁用
 				return u.data().busy != "" || !u.selectedReady()
 			}, func() {
 				u.synthesize()
 			}, "synth-run"),
 		),
 	)
+}
+
+// synthProgress 是合成期间的进度条：请求没有百分比，走不确定态 + 已耗时。
+func (u *ui) synthProgress() core.Node {
+	return core.Show{
+		When: func() bool { return u.data().busy != "" },
+		Then: func(*core.Scope) core.Node {
+			return u.card(14,
+				row(8,
+					u.strong(func() string { return u.data().busy }, 13, func() core.Color { return u.pal().Accent }),
+					core.View{Style: core.Style{FlexGrow: 1}},
+					u.muted(func() string { return elapsedSince(u.data().busySince) }, 11),
+				),
+				u.progressBar(nil, "synth-bar"),
+				u.muted(fixed("模型在跑推理，第一次会久一点；完成后会自动出现在「生成记录」里。"), 11),
+			)
+		},
+	}
 }
 
 func (u *ui) resultCard() core.Node {
@@ -216,7 +307,16 @@ func (u *ui) resultCard() core.Node {
 				row(8,
 					u.strong(fixed("最近一次合成"), 14, func() core.Color { return u.pal().Text }),
 					core.View{Style: core.Style{FlexGrow: 1}},
-					u.button(fixed("播放"), buttonPrimary, nil, u.play),
+					u.button(fixed("打开目录"), buttonQuiet, nil, func() {
+						s := u.st.settings
+						if s == nil {
+							return
+						}
+						if err := openPath(s.DirPair.OutDir); err != nil {
+							u.post(func() { u.st.err = err.Error() })
+						}
+					}, "synth-open-dir"),
+					u.button(fixed("播放"), buttonPrimary, nil, u.play, "synth-play"),
 				),
 				u.kv("模型", func() string {
 					if r := result(); r != nil {

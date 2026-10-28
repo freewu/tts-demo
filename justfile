@@ -1,7 +1,11 @@
 # TTS Manager —— Rust(axum) 后端 + NSGo(Go) 原生桌面 + React Web + 内置 Python 环境
 #
 # 跨平台：Windows 用 cmd，其余用 bash（不依赖 cygpath / Git Bash）。
-# 需要 bash 逻辑的配方都收敛到 scripts/*.py，Windows 下无额外依赖。
+# 需要脚本逻辑的配方都收敛到 scripts/*.py，Windows 下无额外依赖。
+#
+# 这里只留「用户视角」的命令：编译后端 / 跑桌面 / 跑前端 / 管理模型。
+# cargo 的具体参数都藏进 scripts/cli.py 与 scripts/desktop.py，
+# 免得 Windows / WSL / Linux 三套 shell 各写一份。
 #
 #   just --list      查看全部命令
 #   just doctor      环境自检
@@ -14,7 +18,9 @@ WEB := "web"
 PORT := env("TTS_PORT", "8848")
 API := "http://127.0.0.1:" + PORT
 PY := env("TTS_PY", if os() == "windows" { "python" } else { "python3" })
-GO := env("TTS_GO", "go")
+
+# 所有模型 / 环境 / python 版本命令都走这个入口（自动找已编好的 tts）
+CLI := "{{PY}} scripts/cli.py"
 
 # ---------------------------------------------------------------- 默认
 
@@ -22,15 +28,14 @@ GO := env("TTS_GO", "go")
 default:
     @just --list --unsorted
 
-# 环境自检（rust / node / python / 目录状态）
+# 环境自检（后端 / node / python / 目录状态）
 doctor:
     {{PY}} scripts/doctor.py
 
 # ---------------------------------------------------------------- 依赖
 
-# 安装 Rust 组件 + 前端依赖（幂等）
+# 装前端依赖（Rust 组件由 rust-toolchain.toml 固定，不用手动加）
 setup: web-install
-    rustup component add rustfmt clippy
 
 # 安装前端依赖
 web-install:
@@ -43,11 +48,11 @@ web-reinstall:
 
 # 创建 python venv 并安装 worker（含全部模型依赖，第一次会比较久）
 env:
-    cargo run -p tts-cli -- env --setup
+    {{CLI}} env --setup
 
 # 只为某个模型安装依赖，例如 just env-model mock
 env-model model:
-    cargo run -p tts-cli -- env --setup --model {{model}}
+    {{CLI}} env --setup --model {{model}}
 
 # ---------------------------------------------------------------- 开发
 
@@ -57,7 +62,7 @@ dev *ARGS:
 
 # 只跑后端（会托管 web/dist 与内置占位页）
 server *ARGS:
-    cargo run -p tts-server -- --port {{PORT}} {{ARGS}}
+    {{CLI}} serve --port {{PORT}} {{ARGS}}
 
 # 只跑前端（Vite 代理到 TTS_PORT）
 web-dev:
@@ -67,9 +72,8 @@ web-dev:
 web-build:
     cd {{WEB}} && npm run build
 
-# NSGo 原生桌面壳（Go）：装好前端 + debug 后端，再开窗口
+# NSGo 原生桌面壳（Go）：装好前端、必要时补编后端，再开窗口
 desktop: web-build
-    cargo build --workspace
     {{PY}} scripts/desktop.py run
 
 # 打包桌面壳到 target/（自带后端探测，可用 TTS_SERVER 指定）
@@ -86,29 +90,41 @@ desktop-fmt:
 
 # ---------------------------------------------------------------- 模型
 
-# 列出模型
+# 列出模型（含权重状态与下载进度）
 list *ARGS:
-    cargo run -p tts-cli -- list {{ARGS}}
+    {{CLI}} list {{ARGS}}
 
-# 准备模型：装依赖 + 下载权重（重点：breeze-tts-2）
+# 准备模型：装依赖 + 下载权重（也就是「下载」按钮做的事）
 prepare model:
-    cargo run -p tts-cli -- prepare {{model}}
+    {{CLI}} prepare {{model}}
 
-# 切换（激活）模型
+# 启用模型（可以同时启用多个）
 activate model:
-    cargo run -p tts-cli -- activate {{model}}
+    {{CLI}} activate {{model}}
 
-# 释放模型（不填则释放全部）
+# 禁用模型（不填则全部禁用）
 deactivate model="":
-    cargo run -p tts-cli -- deactivate {{model}}
+    {{CLI}} deactivate {{model}}
 
 # 合成一句话：just say "你好" mock formant 1.0
 say text model="mock" voice="formant" speed="1.0" out="out.wav":
-    cargo run -p tts-cli -- say "{{text}}" --model {{model}} --voice {{voice}} --speed {{speed}} -o {{out}}
+    {{CLI}} say "{{text}}" --model {{model}} --voice {{voice}} --speed {{speed}} -o {{out}}
+
+# 生成记录：just history  /  just history --delete out.wav
+history *ARGS:
+    {{CLI}} history {{ARGS}}
+
+# 查看 / 修改权重目录与产物目录
+settings *ARGS:
+    {{CLI}} settings {{ARGS}}
 
 # CLI 透传：just tts list --refresh
 tts *ARGS:
-    cargo run -p tts-cli -- {{ARGS}}
+    {{CLI}} {{ARGS}}
+
+# 打印运行时信息（数据目录、venv、模型缓存等）
+info:
+    {{CLI}} info
 
 # 探测 HuggingFace 仓库结构（用 HF_ENDPOINT 可换镜像）
 probe repo="BreezeBlue/Breeze-TTS-2":
@@ -122,59 +138,58 @@ icon:
 
 # 列出解释器（系统 / uv / 应用内置）与当前选择
 python-list *ARGS:
-    cargo run -p tts-cli -- python list {{ARGS}}
+    {{CLI}} python list {{ARGS}}
 
 # 查询可下载的 CPython 版本（python-build-standalone）
 python-versions:
-    cargo run -p tts-cli -- python versions
+    {{CLI}} python versions
 
 # 下载并安装应用内置版本：just python-install 3.12
 python-install version:
-    cargo run -p tts-cli -- python install {{version}}
+    {{CLI}} python install {{version}}
 
 # 删除应用内置版本
 python-remove version:
-    cargo run -p tts-cli -- python remove {{version}}
+    {{CLI}} python remove {{version}}
 
 # 选用某个解释器：just python-use "C:\...\python.exe"
 python-use path:
-    cargo run -p tts-cli -- python use "{{path}}"
+    {{CLI}} python use "{{path}}"
 
 # 回到"自动探测系统 python"
 python-use-system:
-    cargo run -p tts-cli -- python use --system
+    {{CLI}} python use --system
 
 # 用当前基础解释器重建 venv 并重装依赖
 python-recreate model="":
-    cargo run -p tts-cli -- python recreate {{if model == "" { "" } else { "--model " + model }}}
+    {{CLI}} python recreate {{if model == "" { "" } else { "--model " + model }}}
 
-# ---------------------------------------------------------------- 质量
+# ---------------------------------------------------------------- 后端（Rust）
 
-# 格式化 Rust
+# 编译后端（release：target/release/tts-server 与 tts）+ 前端
+build: web-build
+    cargo build --release --workspace
+
+# 格式化后端
 fmt:
     cargo fmt --all
 
-# 静态检查
+# 后端静态检查
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
 
-# 跑测试
+# 后端测试
 test:
     cargo test --workspace
 
 # 前端类型检查
 web-check:
-    cd {{WEB}} && npx tsc --noEmit
+    cd {{WEB}} && npm run check
 
-# 全量检查
-check: fmt web-check test desktop-check
-    cargo clippy --workspace --all-targets -- -D warnings
+# 全量检查：后端 + 前端 + 桌面壳
+check: fmt lint test web-check desktop-check
 
 # ---------------------------------------------------------------- 发布
-
-# 构建 release（server + cli，内置 python 源码）
-build: web-build
-    cargo build --release --workspace
 
 # 打包到 dist/（含桌面壳）
 package: build desktop-build
@@ -182,14 +197,10 @@ package: build desktop-build
 
 # ---------------------------------------------------------------- 清理
 
-# 清 Rust 产物
+# 清后端产物
 clean:
     cargo clean
 
 # 全清（含 node_modules / web/dist / dist / .runtime）
 clean-all:
     {{PY}} scripts/clean.py
-
-# 打印运行时信息（数据目录、venv、模型缓存等）
-info:
-    cargo run -p tts-cli -- info

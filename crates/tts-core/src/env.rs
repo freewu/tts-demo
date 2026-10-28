@@ -392,7 +392,14 @@ impl PythonEnv {
     }
 
     /// 构造 worker 子进程命令（JSONL 协议，stdio 交互）。
-    pub fn worker_command(&self, spec: &ModelSpec, paths: &Paths) -> Command {
+    /// `hf_endpoint`：后端探测时实际通的那个端点（官方站不通会自动退到镜像）。
+    /// 不传就只看进程环境里的 `HF_ENDPOINT`。
+    pub fn worker_command(
+        &self,
+        spec: &ModelSpec,
+        paths: &Paths,
+        hf_endpoint: Option<&str>,
+    ) -> Command {
         let mut cmd = Command::new(self.venv_python());
         cmd.arg("-m")
             .arg("tts_worker")
@@ -424,7 +431,13 @@ impl PythonEnv {
             .env("HF_HOME", paths.models_dir())
             .env("HF_HUB_CACHE", paths.hf_home())
             .env("HF_HUB_DISABLE_TELEMETRY", "1");
-        if let Ok(endpoint) = std::env::var("HF_ENDPOINT") {
+        // 用户在环境里显式指定的优先，其次是后端探测出来的那个
+        // （两者一致时也是显式的更好：worker 少一次自己的判断）。
+        let endpoint = std::env::var("HF_ENDPOINT")
+            .ok()
+            .filter(|e| !e.trim().is_empty())
+            .or_else(|| hf_endpoint.map(|e| e.to_string()));
+        if let Some(endpoint) = endpoint {
             cmd.env("HF_ENDPOINT", endpoint);
         }
         cmd.kill_on_drop(true);

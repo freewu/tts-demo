@@ -76,6 +76,27 @@ enum Command {
         #[command(subcommand)]
         action: PythonAction,
     },
+    /// 查看 / 修改权重目录与产物目录
+    Settings {
+        /// 新的权重目录
+        #[arg(long)]
+        models_dir: Option<String>,
+        /// 新的产物目录
+        #[arg(long)]
+        out_dir: Option<String>,
+        /// 恢复默认目录
+        #[arg(long)]
+        reset: bool,
+    },
+    /// 生成记录
+    History {
+        /// 只列前 N 条
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// 删除一条（写文件名）
+        #[arg(long)]
+        delete: Option<String>,
+    },
     /// 打印运行时信息
     Info,
 }
@@ -221,6 +242,47 @@ async fn main() -> Result<()> {
             }
             tts_server::serve(core, addr).await?;
         }
+        Command::Settings {
+            models_dir,
+            out_dir,
+            reset,
+        } => {
+            let layout = if reset {
+                core.update_layout(Some(String::new()), Some(String::new()))?
+            } else if models_dir.is_some() || out_dir.is_some() {
+                core.update_layout(models_dir, out_dir)?
+            } else {
+                core.layout()
+            };
+            println!("权重目录: {}", core.paths.models_dir().display());
+            println!("产物目录: {}", core.paths.out_dir().display());
+            if !layout_file_empty(&layout) {
+                println!("（覆盖配置写在 {}）", core.paths.layout_file().display());
+            }
+            if reset {
+                println!("✅ 已恢复默认目录");
+            }
+        }
+        Command::History { limit, delete } => {
+            if let Some(file) = delete {
+                core.delete_history(&file)?;
+                println!("✅ 已删除 {file}");
+            } else {
+                let items = core.history(limit);
+                if items.is_empty() {
+                    println!("还没有生成记录（合成成功后会写进这个目录）");
+                }
+                for item in items {
+                    println!(
+                        "{:<20} {:<14} {:>6.2}s  {}",
+                        item.meta.model.clone().unwrap_or_else(|| "未知模型".into()),
+                        item.meta.voice.clone().unwrap_or_else(|| "默认".into()),
+                        item.meta.duration_ms.unwrap_or(0) as f64 / 1000.0,
+                        item.file
+                    );
+                }
+            }
+        }
         Command::Python { action } => match action {
             PythonAction::List { refresh } => {
                 let report = core.python_report(refresh).await;
@@ -305,6 +367,11 @@ async fn main() -> Result<()> {
 }
 
 /// 「权重」这一列：就绪 / 无需权重 / 未下载 / 1.2 GiB / 2.8 GiB (42%)。
+/// 有没有真正覆盖默认目录（用于提示配置文件在哪）。
+fn layout_file_empty(layout: &tts_core::Layout) -> bool {
+    layout.models_dir.is_none() && layout.out_dir.is_none()
+}
+
 fn weights_cell(w: &tts_core::core::WeightsStatus) -> String {
     let human = tts_core::core::human_bytes;
     match w.state.as_str() {

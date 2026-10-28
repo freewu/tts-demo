@@ -151,12 +151,31 @@ def newest_build(target: str) -> Path | None:
     return max(candidates, key=lambda p: p.stat().st_mtime)
 
 
+def server_binary() -> Path | None:
+    """已编好的 tts-server（桌面壳自己拉起后端时用）。"""
+    for profile in ("release", "debug"):
+        candidate = ROOT / "target" / profile / ("tts-server" + exe_suffix())
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def ensure_server() -> int:
+    """桌面壳不会自己编译后端：缺了就补一次 `cargo build -p tts-server`。"""
+    if server_binary() or os.environ.get("TTS_SERVER"):
+        return 0
+    print("[desktop] 还没有 tts-server，先编译后端（cargo build -p tts-server）", flush=True)
+    return _run([os.environ.get("CARGO") or "cargo", "build", "-p", "tts-server"])
+
+
 def cmd_run() -> int:
     """编译（走 nsgo，图标才对）再启动窗口。
 
     不用 `go run`：它会留一个中间可执行文件 + 子进程，Ctrl-C 收不干净，
     窗口崩了也看不出是谁崩的。先出包到 target/ 再跑，路径好找、日志好贴。
     """
+    if ensure_server() != 0:
+        return 1
     exe = ROOT / "target" / ("tts-manager-desktop-dev" + exe_suffix())
     if nsgo_build(exe) != 0:
         return 1

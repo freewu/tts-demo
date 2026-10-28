@@ -19,6 +19,8 @@ type fixture struct {
 	server   *httptest.Server
 	// breezeReady 让假后端把 breeze 的权重报成已就绪（默认 false，即下载中）。
 	breezeReady bool
+	// synthBlock 非空时 /api/synthesize 会卡住，用来观察「合成中」这一帧。
+	synthBlock chan struct{}
 	// breezeInstalling 让 breeze 停在「装依赖」这一步：还没开始下权重，
 	// 也就没有百分比，桌面壳得给不确定态进度条。
 	breezeInstalling bool
@@ -122,6 +124,45 @@ func newFixture(t *testing.T) *fixture {
 			map[string]any{"type": "log", "ts": time.Now().UnixMilli(), "level": "info", "source": "core", "message": "准备完成"},
 		}})
 	})
+	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			f.record("PUT /api/settings")
+		}
+		writeJSON(w, map[string]any{
+			"layout":     map[string]any{"models_dir": nil, "out_dir": nil},
+			"models_dir": "C:/tts/models",
+			"out_dir":    "C:/tts/out",
+			"defaults": map[string]any{
+				"models_dir": "C:/data/models", "out_dir": "C:/data/out",
+			},
+			"root": "C:/data",
+		})
+	})
+	mux.HandleFunc("/api/history", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"out_dir": "C:/tts/out",
+			"items": []any{
+				map[string]any{
+					"file": "edge-1.mp3", "path": "C:/tts/out/edge-1.mp3",
+					"audio_url": "/audio/edge-1.mp3", "bytes": 40000,
+					"created_at": time.Now().UnixMilli(),
+					"model":      "edge-tts", "voice": "zh-CN-XiaoxiaoNeural",
+					"text": "你好，世界", "sample_rate": 24000, "duration_ms": 3336,
+				},
+				map[string]any{
+					"file": "mock-1.wav", "path": "C:/tts/out/mock-1.wav",
+					"audio_url": "/audio/mock-1.wav", "bytes": 61234,
+					"created_at": time.Now().Add(-time.Hour).UnixMilli(),
+					"model":      "mock", "voice": "sine",
+					"text": "老录音", "sample_rate": 22050, "duration_ms": 1390,
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/api/history/", func(w http.ResponseWriter, r *http.Request) {
+		f.record("DELETE " + r.URL.Path)
+		writeJSON(w, map[string]any{"ok": true})
+	})
 	mux.HandleFunc("/api/python", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{
 			"report": map[string]any{
@@ -152,6 +193,9 @@ func newFixture(t *testing.T) *fixture {
 	})
 	mux.HandleFunc("/api/synthesize", func(w http.ResponseWriter, r *http.Request) {
 		f.record("POST /api/synthesize")
+		if f.synthBlock != nil {
+			<-f.synthBlock
+		}
 		writeJSON(w, map[string]any{
 			"model": "mock", "voice": "sine", "audio_path": "/tmp/out/mock.wav",
 			"audio_url": "/audio/mock.wav", "sample_rate": 22050, "duration_ms": 1390,
@@ -194,10 +238,10 @@ func TestAgainstFakeBackend(t *testing.T) {
 	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
 	app.WaitFor("text:Mock 引擎", 5*time.Second)
 	app.Find("text:Edge TTS")
-	app.Find("text:当前激活")
-	app.Find("text:准备权重、激活 worker，随时换一个模型说话")
+	app.Find("text:已启用")
+	app.Find("text:下载权重 → 启用模型 → 去「合成」说话；启用的模型可以同时有好几个")
 
-	app.Press("id:activate-mock")
+	app.Press("id:enable-mock")
 	if !f.seen("POST /api/models/mock/activate") {
 		t.Fatal("点「激活」没有发出请求")
 	}
@@ -230,26 +274,25 @@ func TestWeightsGate(t *testing.T) {
 
 	app.Find("text:下载中 · 1.0 GiB / 2.0 GiB · 50% · 3/6 文件")
 	app.Find("text:正在下载 model.safetensors")
-	// 下载中不能重复点准备
-	prep := app.Find("id:prepare-breeze-tts-2")
-	app.Find("text:下载中…")
-	if !prep.Props.Disabled {
-		t.Fatal("下载中时「准备」按钮应该是禁用的")
+	// 下载中不能重复点下载
+	download := app.Find("id:download-breeze-tts-2")
+	app.Find("text:下载中… 50%")
+	if !download.Props.Disabled {
+		t.Fatal("下载中时「下载」按钮应该是禁用的")
 	}
 
-	// 未下完的模型不许激活
-	activate := app.Find("id:activate-breeze-tts-2")
-	if !activate.Props.Disabled {
-		t.Fatal("权重没下完时「激活」按钮应该是禁用的")
+	// 权重没下完就没有「启用」按钮（不是禁用，是压根不渲染）
+	if app.Query("id:enable-breeze-tts-2") != nil {
+		t.Fatal("权重没下完不该出现「启用」按钮")
 	}
 	if f.seen("POST /api/models/breeze-tts-2/activate") {
 		t.Fatal("权重没下完却发出了激活请求")
 	}
 
 	// 下完的模型不受影响
-	app.Press("id:activate-mock")
+	app.Press("id:enable-mock")
 	if !f.seen("POST /api/models/mock/activate") {
-		t.Fatal("就绪模型「激活」失效了")
+		t.Fatal("就绪模型「启用」失效了")
 	}
 }
 
@@ -266,11 +309,12 @@ func TestActivateConflictShown(t *testing.T) {
 	// 权重看着就绪（按钮可点），但后端仍然判定没准备好 —— 真实的竞态：
 	// 列表刚拉到就绪，缓存却被删了 / 依赖没装。此时要把后端的话原样显示。
 	f.setBreezeReady(true)
+	// 按钮 id 会随状态变（下载 → 启用），所以用 Query 轮询而不是 Find
 	app.WaitUntil(5*time.Second, func() bool {
-		v := app.Find("id:activate-breeze-tts-2")
-		return v != nil && !v.Props.Disabled
+		views := app.Query("id:enable-breeze-tts-2")
+		return len(views) > 0 && !views[0].Props.Disabled
 	})
-	app.Press("id:activate-breeze-tts-2")
+	app.Press("id:enable-breeze-tts-2")
 	app.WaitFor("text:还不能激活", 5*time.Second)
 }
 
@@ -296,8 +340,9 @@ func TestInstallingShowsProgress(t *testing.T) {
 	}
 }
 
-// TestSynthPickerBlocksNotReady 权重没下完的模型在「合成」页选不了，也点不了合成。
-func TestSynthPickerBlocksNotReady(t *testing.T) {
+// TestSynthPickerOnlyListsEnabled 合成页只列「已启用」的模型；
+// 没启用的（哪怕权重下完了）不出现在下拉里。
+func TestSynthPickerOnlyListsEnabled(t *testing.T) {
 	f := newFixture(t)
 	t.Setenv("TTS_API", f.server.URL)
 	t.Setenv("TTS_NO_SPAWN", "1")
@@ -307,23 +352,92 @@ func TestSynthPickerBlocksNotReady(t *testing.T) {
 	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
 
 	app.Press("text:试听与参数")
-	app.WaitFor("id:pick-breeze-tts-2", 5*time.Second)
+	app.WaitFor("id:synth-model", 5*time.Second)
 
-	pick := app.Find("id:pick-breeze-tts-2")
-	if !pick.Props.Disabled {
-		t.Fatal("权重没下完的模型不该能选")
+	// 只有 edge-tts 是启用的
+	app.Press("id:synth-model")
+	app.WaitFor("id:pick-edge-tts", 5*time.Second)
+	if app.Query("id:pick-breeze-tts-2") != nil {
+		t.Fatal("没启用的模型不该出现在下拉里")
 	}
-	app.Find("text:BreezeTTS 2（未就绪）")
+	if app.Query("id:pick-mock") != nil {
+		t.Fatal("没启用的模型不该出现在下拉里")
+	}
 
-	// 就绪的模型照旧能合成（默认选的是激活/就绪的那个）
-	run := app.Find("id:synth-run")
-	if run.Props.Disabled {
-		t.Fatal("就绪模型下「合成」不该禁用")
-	}
+	// 选中的模型能直接合成
 	app.Press("id:synth-sample")
 	app.Press("id:synth-run")
 	if !f.seen("POST /api/synthesize") {
-		t.Fatal("就绪模型合成没有发出请求")
+		t.Fatal("已启用模型合成没有发出请求")
+	}
+}
+
+// TestSynthesizeShowsProgress 合成期间要有进度条（请求没有百分比，走不确定态）。
+func TestSynthesizeShowsProgress(t *testing.T) {
+	f := newFixture(t)
+	// 让合成卡住，好在「进行中」这一帧抓进度条
+	release := make(chan struct{})
+	f.synthBlock = release
+	t.Cleanup(func() { close(release) })
+
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+
+	app.Press("text:试听与参数")
+	app.Press("id:synth-sample")
+	app.Press("id:synth-run")
+
+	app.WaitFor("id:synth-bar", 5*time.Second)
+	// 合成中按钮不可再点
+	if v := app.Find("id:synth-run"); !v.Props.Disabled {
+		t.Fatal("合成中「合成」按钮应该是禁用的")
+	}
+}
+
+// TestSettingsPageSaves 设置页把两个目录 PUT 给后端，并显示生效路径。
+func TestSettingsPageSaves(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+
+	app.Press("text:权重与产物目录")
+	app.WaitFor("text:模型权重与 HuggingFace 缓存（HF_HOME）都存在这里", 5*time.Second)
+	app.Find("text:C:/tts/models")
+	app.Find("text:C:/data/models")
+
+	app.Press("id:settings-save-settings-models-dir")
+	app.WaitUntil(5*time.Second, func() bool { return f.seen("PUT /api/settings") })
+	app.Press("id:settings-reset")
+	app.WaitUntil(5*time.Second, func() bool { return f.seen("PUT /api/settings") })
+}
+
+// TestHistoryPage 生成记录：列出、播放、删除。
+func TestHistoryPage(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+
+	app.Press("text:播放 · 删除 · 目录")
+	app.WaitFor("text:mock-1.wav", 5*time.Second)
+	app.Find("text:edge-1.mp3")
+	app.Find("text:3.34 秒")
+	app.Find("text:你好，世界")
+	app.Find("id:history-play-edge-1.mp3")
+	app.Press("id:history-delete-mock-1.wav")
+	if !f.seen("DELETE /api/history/mock-1.wav") {
+		t.Fatal("点「删除」没有发出 DELETE")
 	}
 }
 
