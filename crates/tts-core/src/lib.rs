@@ -16,6 +16,7 @@ pub mod events;
 pub mod hub;
 pub mod models;
 pub mod paths;
+pub mod python;
 pub mod worker;
 
 pub use core::{Core, ModelInfo, ModelRuntime, SynthRequest, SynthResponse};
@@ -23,4 +24,5 @@ pub use env::EnvStatus;
 pub use events::{Event, EventBus};
 pub use models::{ModelSpec, Voice};
 pub use paths::Paths;
+pub use python::{Interpreter, PythonManager, PythonReport};
 pub use worker::WorkerState;

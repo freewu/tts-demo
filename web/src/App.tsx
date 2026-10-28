@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, subscribeEvents } from "./api";
 import LogPanel from "./components/LogPanel";
 import ModelCard from "./components/ModelCard";
+import PythonPanel from "./components/PythonPanel";
 import SynthPanel from "./components/SynthPanel";
 import type { AppEvent, EnvStatus, ModelInfo } from "./types";
 
@@ -15,6 +16,7 @@ export default function App() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [showPython, setShowPython] = useState(false);
 
   const modelsRef = useRef(models);
   modelsRef.current = models;
@@ -129,6 +131,9 @@ export default function App() {
               一键准备环境
             </button>
           )}
+          <button className="btn ghost" onClick={() => setShowPython(true)}>
+            Python 环境
+          </button>
           <button
             className="btn ghost"
             disabled={busy !== null}
@@ -167,9 +172,17 @@ export default function App() {
         </section>
       </main>
 
+      <PythonPanel
+        open={showPython}
+        onClose={() => setShowPython(false)}
+        env={env}
+        onChange={() => void refresh(false)}
+      />
+
       <footer className="footer muted small">
         {env?.venv_python ? `venv: ${env.venv_python}` : "python 环境尚未创建"} ·
-        API: /api/models · /api/synthesize · /api/events
+        {env?.base_python ? ` 基础解释器: ${env.base_python}` : " 基础解释器: 自动探测"} ·
+        API: /api/models · /api/python · /api/synthesize · /api/events
       </footer>
     </div>
   );

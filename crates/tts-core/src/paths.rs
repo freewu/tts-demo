@@ -50,6 +50,7 @@ impl Paths {
             self.root.clone(),
             self.runtime_dir(),
             self.python_dir(),
+            self.pythons_dir(),
             self.venv_dir(),
             self.models_dir(),
             self.out_dir(),
@@ -73,6 +74,16 @@ impl Paths {
 
     pub fn venv_dir(&self) -> PathBuf {
         self.root.join("venv")
+    }
+
+    /// 应用内下载/托管的 python 版本，每个版本一个子目录（如 `3.12.7/bin/python3`）。
+    pub fn pythons_dir(&self) -> PathBuf {
+        self.root.join("pythons")
+    }
+
+    /// python 解释器选择（`base = "..."`）。
+    pub fn python_settings_file(&self) -> PathBuf {
+        self.root.join("config").join("python.toml")
     }
 
     /// 权重缓存，同时作为 `HF_HOME`。
@@ -110,6 +121,7 @@ impl Paths {
             ("root", self.root.display().to_string()),
             ("python", self.python_dir().display().to_string()),
             ("venv", self.venv_dir().display().to_string()),
+            ("pythons", self.pythons_dir().display().to_string()),
             ("models", self.hf_home().display().to_string()),
             ("output", self.out_dir().display().to_string()),
         ]

@@ -105,6 +105,36 @@ tts *ARGS:
 probe repo="BreezeBlue/Breeze-TTS-2":
     {{PY}} -c "import json,sys,urllib.request;print(json.dumps(json.load(urllib.request.urlopen(sys.argv[1])),indent=2,ensure_ascii=False))" "{{API}}/api/hub/{{repo}}?refresh=true"
 
+# ---------------------------------------------------------------- python 版本
+
+# 列出解释器（系统 / uv / 应用内置）与当前选择
+python-list *ARGS:
+    cargo run -p tts-cli -- python list {{ARGS}}
+
+# 查询可下载的 CPython 版本（python-build-standalone）
+python-versions:
+    cargo run -p tts-cli -- python versions
+
+# 下载并安装应用内置版本：just python-install 3.12
+python-install version:
+    cargo run -p tts-cli -- python install {{version}}
+
+# 删除应用内置版本
+python-remove version:
+    cargo run -p tts-cli -- python remove {{version}}
+
+# 选用某个解释器：just python-use "C:\...\python.exe"
+python-use path:
+    cargo run -p tts-cli -- python use "{{path}}"
+
+# 回到"自动探测系统 python"
+python-use-system:
+    cargo run -p tts-cli -- python use --system
+
+# 用当前基础解释器重建 venv 并重装依赖
+python-recreate model="":
+    cargo run -p tts-cli -- python recreate {{if model == "" { "" } else { "--model " + model }}}
+
 # ---------------------------------------------------------------- 质量
 
 # 格式化 Rust

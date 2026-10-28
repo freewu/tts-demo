@@ -93,6 +93,9 @@ just server        # 打开 http://127.0.0.1:8848
 ```
 just --list          # 全部命令
 just dev             # 后端 + 前端热更新
+just python-list     # 解释器清单（系统 / 内置 / uv）
+just python-install 3.12  # 下载内置 python
+just python-recreate # 用当前解释器重建 venv
 just web-build       # 构建前端到 web/dist
 just web-reinstall   # 重装前端依赖（换平台后必做）
 just doctor          # 环境自检
@@ -204,7 +207,38 @@ $TTS_HOME/
 ```
 
 相关环境变量：`TTS_HOME`、`TTS_PORT`、`TTS_MODELS_FILE`、`TTS_PYTHON`、
-`HF_ENDPOINT`、`HF_HOME`、`HF_HUB_CACHE`、`TTS_HF_OFFLINE`。
+`HF_ENDPOINT`、`HF_HOME`、`HF_HUB_CACHE`、`TTS_HF_OFFLINE`、
+`TTS_PBS_MIRROR`、`TTS_PBS_TAG`、`GITHUB_TOKEN`。
+
+## Python 版本管理
+
+应用既可以用系统 python，也可以自己下载并托管独立版本（互不影响，删掉数据目录即彻底干净）。
+
+| 位置 | 说明 |
+| --- | --- |
+| `$TTS_HOME/pythons/<版本>/` | 应用下载的 CPython（python-build-standalone `install_only`），一个版本一个目录 |
+| `$TTS_HOME/venv/` | worker 的虚拟环境，基础解释器由下面的选择决定 |
+| `$TTS_HOME/config/python.toml` | `base = "..."`，留空表示自动探测系统 python |
+
+- **自动探测**：PATH 里的 `python3` / `python`、Windows 的 `py -3` 与
+  `%LOCALAPPDATA%\Programs\Python\*`、pyenv-win / scoop shims、uv 托管目录。
+- **应用内下载**：从 `astral-sh/python-build-standalone` 拉取 `install_only` 包并解压，
+  直连 GitHub 失败会自动尝试镜像（`TTS_PBS_MIRROR` 可自定义）。
+- **切换后**：venv 不会自动重建（避免误删环境），界面会提示"重建 venv"，
+  点一下即可用新解释器重装依赖。
+
+Web UI：顶栏「Python 环境」抽屉里可以选择解释器、下载/删除内置版本、重建 venv。
+命令行等价操作：
+
+```bash
+just python-list                 # 列出解释器 + 内置版本 + 当前选择
+just python-versions             # 可下载版本
+just python-install 3.12         # 下载并安装内置 CPython 3.12.x
+just python-use "<解释器路径>"    # 选用它
+just python-recreate             # 重建 venv 并重装依赖
+just python-use-system           # 回到系统 python
+just python-remove 3.12.16       # 删除内置版本
+```
 
 ## 桌面壳（gpui）
 

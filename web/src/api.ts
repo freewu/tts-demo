@@ -3,6 +3,8 @@ import type {
   EnvResponse,
   ModelsResponse,
   ModelInfo,
+  PythonResponse,
+  PythonVersionsResponse,
   SynthResponse,
 } from "./types";
 
@@ -61,6 +63,40 @@ export const api = {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model, prepare }),
+    }).then(toJson);
+  },
+  python(refresh = false): Promise<PythonResponse> {
+    return fetch(`${BASE}/api/python?refresh=${refresh}`).then(toJson<PythonResponse>);
+  },
+  pythonVersions(): Promise<PythonVersionsResponse> {
+    return fetch(`${BASE}/api/python/versions`).then(toJson<PythonVersionsResponse>);
+  },
+  pythonInstall(version: string): Promise<unknown> {
+    return fetch(`${BASE}/api/python/install`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ version }),
+    }).then(toJson);
+  },
+  pythonRemove(version: string): Promise<unknown> {
+    return fetch(`${BASE}/api/python/remove`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ version }),
+    }).then(toJson);
+  },
+  pythonSelect(path: string | null): Promise<unknown> {
+    return fetch(`${BASE}/api/python/select`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path }),
+    }).then(toJson);
+  },
+  pythonRecreate(model?: string): Promise<unknown> {
+    return fetch(`${BASE}/api/python/recreate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model }),
     }).then(toJson);
   },
   probe(repo: string, refresh = false): Promise<unknown> {

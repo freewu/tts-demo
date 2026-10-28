@@ -18,3 +18,5 @@ dirs.workspace = true
 uuid.workspace = true
 reqwest.workspace = true
 rust-embed.workspace = true
+flate2.workspace = true
+tar.workspace = true

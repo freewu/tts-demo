@@ -64,7 +64,43 @@ export interface EnvStatus {
   venv_python?: string | null;
   extras: string[];
   modules: string[];
+  base_python?: string | null;
+  venv_base?: string | null;
+  base_mismatch: boolean;
   message: string;
+}
+
+export interface PythonInterpreter {
+  id: string;
+  path: string;
+  version: string;
+  source: "managed" | "system" | "uv" | "env" | string;
+  label: string;
+  usable: boolean;
+  selected: boolean;
+}
+
+export interface PythonReport {
+  selected?: string | null;
+  auto?: string | null;
+  interpreters: PythonInterpreter[];
+  managed: Record<string, string>;
+  managed_bytes: number;
+  platform: string;
+  can_download: boolean;
+  recommended: string[];
+  message: string;
+}
+
+export interface PythonResponse {
+  report: PythonReport;
+  env: EnvStatus;
+}
+
+export interface PythonVersionsResponse {
+  ok: boolean;
+  versions: string[];
+  error?: string;
 }
 
 export interface ModelsResponse {

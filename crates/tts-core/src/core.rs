@@ -13,6 +13,7 @@ use crate::events::EventBus;
 use crate::hub::{HfClient, RepoInfo};
 use crate::models::{Catalog, ModelSpec};
 use crate::paths::Paths;
+use crate::python::{PythonManager, PythonReport};
 use crate::worker::{SynthOptions, SynthResult, Worker};
 
 fn now_ms() -> u64 {
@@ -84,6 +85,7 @@ pub struct Core {
     pub paths: Paths,
     pub catalog: Catalog,
     pub env: PythonEnv,
+    pub python: PythonManager,
     pub events: EventBus,
     pub hub: HfClient,
     workers: AsyncMutex<HashMap<String, Arc<Worker>>>,
@@ -114,6 +116,10 @@ impl Core {
         let catalog = Catalog::load(&paths)?;
         let python_dir = assets::resolve_python_dir(&paths);
         let env = PythonEnv::new(python_dir, paths.venv_dir());
+        let python = PythonManager::new(paths.clone());
+        // 应用内选择的基础解释器优先于系统自动探测
+        let selected = python.selected();
+        env.set_base(selected.clone());
         let events = EventBus::default();
 
         events.info("core", format!("数据目录：{}", paths.root.display()));
@@ -121,11 +127,19 @@ impl Core {
             "core",
             format!("模型清单来源：{}", catalog.sources().join(" -> ")),
         );
+        match &selected {
+            Some(base) => events.info(
+                "core",
+                format!("基础解释器（应用选择）：{}", base.display()),
+            ),
+            None => events.info("core", "基础解释器：自动探测系统 python"),
+        }
 
         let core = Arc::new(Self {
             paths,
             catalog,
             env,
+            python,
             events,
             hub: HfClient::new(),
             workers: AsyncMutex::new(HashMap::new()),
@@ -214,6 +228,66 @@ impl Core {
             .as_deref()
             .map(|a| a == id)
             .unwrap_or(false)
+    }
+
+    // -------------------------------------------------------- python 版本管理
+
+    /// 解释器清单 + 已托管版本（`refresh` 会重新探测）。
+    pub async fn python_report(&self, refresh: bool) -> PythonReport {
+        self.python.report(refresh).await
+    }
+
+    /// 可下载的版本列表（走 GitHub，可能较慢或失败）。
+    pub async fn python_available_versions(&self) -> Result<Vec<String>> {
+        self.python.available_versions(&self.events).await
+    }
+
+    /// 下载并安装一个由应用托管的 python 版本。
+    pub async fn python_install(&self, version: &str) -> Result<String> {
+        let installed = self.python.install(version, &self.events).await?;
+        Ok(installed)
+    }
+
+    /// 删除某个托管版本。
+    pub fn python_remove(&self, version: &str) -> Result<()> {
+        self.python.remove(version, &self.events)?;
+        self.env.set_base(self.python.selected());
+        Ok(())
+    }
+
+    /// 切换基础解释器；`None` 表示回到系统自动探测。
+    pub fn python_select(&self, base: Option<&str>) -> Result<()> {
+        let path = match base.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(raw) => {
+                let path = std::path::PathBuf::from(raw);
+                if !path.is_file() {
+                    bail!("解释器不存在：{}", path.display());
+                }
+                Some(path)
+            }
+            None => None,
+        };
+        self.python.select(path.as_deref())?;
+        self.env.set_base(path.clone());
+        match &path {
+            Some(p) => self
+                .events
+                .info("python", format!("已切换基础解释器为 {}", p.display())),
+            None => self.events.info("python", "已切换为自动探测系统 python"),
+        }
+        if self.env.base_mismatch() {
+            self.events
+                .warn("python", "venv 仍由旧解释器创建，如需生效请重建虚拟环境");
+        }
+        Ok(())
+    }
+
+    /// 用当前基础解释器重建 venv 并重装 worker。
+    pub async fn python_recreate(&self, extras: &[String]) -> Result<()> {
+        let _guard = self.install_lock.lock().await;
+        self.deactivate_all().await;
+        self.env.recreate_venv(&self.events).await?;
+        self.env.install(&self.events, extras).await
     }
 
     pub async fn env_status(&self) -> crate::env::EnvStatus {

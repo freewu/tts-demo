@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -38,13 +39,21 @@ pub struct EnvStatus {
     pub venv_python: Option<String>,
     pub extras: Vec<String>,
     pub modules: Vec<String>,
+    /// 当前选择（或自动探测）到的基础解释器。
+    pub base_python: Option<String>,
+    /// 创建 venv 时用的基础解释器（记录在 venv 里）。
+    pub venv_base: Option<String>,
+    /// 选择变了但 venv 还是旧解释器。
+    pub base_mismatch: bool,
     pub message: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct PythonEnv {
     python_dir: PathBuf,
     venv_dir: PathBuf,
+    /// 选中的基础解释器；`None` 表示自动探测系统 python。
+    base: Mutex<Option<PathBuf>>,
 }
 
 impl PythonEnv {
@@ -52,7 +61,61 @@ impl PythonEnv {
         Self {
             python_dir,
             venv_dir,
+            base: Mutex::new(None),
         }
+    }
+
+    /// 设置基础解释器（由 [`crate::python::PythonManager`] 读取的选择驱动）。
+    pub fn set_base(&self, base: Option<PathBuf>) {
+        if let Ok(mut guard) = self.base.lock() {
+            *guard = base;
+        }
+    }
+
+    pub fn base(&self) -> Option<PathBuf> {
+        self.base.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    /// 记录/读取"这个 venv 是用谁建的"，用于提示需要重建。
+    fn venv_base_file(&self) -> PathBuf {
+        self.venv_dir.join(".tts-base.txt")
+    }
+
+    pub fn venv_base(&self) -> Option<String> {
+        let raw = std::fs::read_to_string(self.venv_base_file()).ok()?;
+        let text = raw.trim().to_string();
+        (!text.is_empty()).then_some(text)
+    }
+
+    fn record_venv_base(&self) {
+        let text = match self.base() {
+            Some(path) => path.display().to_string(),
+            None => "auto".to_string(),
+        };
+        std::fs::write(self.venv_base_file(), text).ok();
+    }
+
+    /// venv 已存在但基础解释器与当前选择不一致。
+    pub fn base_mismatch(&self) -> bool {
+        if !self.venv_python().exists() {
+            return false;
+        }
+        let recorded = self.venv_base().unwrap_or_else(|| "auto".to_string());
+        let current = match self.base() {
+            Some(path) => path.display().to_string(),
+            None => "auto".to_string(),
+        };
+        recorded != current
+    }
+
+    /// 删除 venv（下次 `install` 会用当前基础解释器重建）。
+    pub async fn recreate_venv(&self, bus: &EventBus) -> Result<()> {
+        if self.venv_dir.exists() {
+            bus.info("env", format!("删除旧虚拟环境 {}", self.venv_dir.display()));
+            std::fs::remove_dir_all(&self.venv_dir)
+                .with_context(|| format!("删除 {} 失败", self.venv_dir.display()))?;
+        }
+        Ok(())
     }
 
     pub fn python_dir(&self) -> &Path {
@@ -157,6 +220,12 @@ impl PythonEnv {
                     acc
                 }),
             modules,
+            base_python: match self.base() {
+                Some(path) => Some(path.display().to_string()),
+                None => self.detect_system_python().await,
+            },
+            venv_base: self.venv_base(),
+            base_mismatch: self.base_mismatch(),
             message: if ready {
                 "python 环境已就绪".into()
             } else if venv_exists {
@@ -167,7 +236,7 @@ impl PythonEnv {
         }
     }
 
-    /// 找一个可用的系统 python。
+    /// 找一个可用的系统 python（供测试/兜底使用）。
     pub async fn detect_system_python(&self) -> Option<String> {
         for candidate in ["python3", "python", "py"] {
             let ok = tokio::time::timeout(
@@ -209,13 +278,16 @@ impl PythonEnv {
         }
         bus.env("installing", "正在创建 python 虚拟环境…");
 
+        let base = self.base();
         if let Some(uv) = Self::detect_uv().await {
             bus.info("env", format!("使用 uv 创建 venv ({uv})"));
+            let mut cmd = Command::new("uv");
+            cmd.arg("venv").arg("--seed");
+            if let Some(base) = &base {
+                cmd.arg("--python").arg(base);
+            }
             let out = run_streaming(
-                Command::new("uv")
-                    .arg("venv")
-                    .arg("--seed")
-                    .arg(&self.venv_dir)
+                cmd.arg(&self.venv_dir)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped()),
                 bus,
@@ -234,10 +306,13 @@ impl PythonEnv {
         }
 
         if !self.venv_python().exists() {
-            let system = self
-                .detect_system_python()
-                .await
-                .ok_or_else(|| anyhow!("找不到可用的系统 python（需要 python >= 3.9）"))?;
+            let system = match &base {
+                Some(path) => path.display().to_string(),
+                None => self
+                    .detect_system_python()
+                    .await
+                    .ok_or_else(|| anyhow!("找不到可用的系统 python（需要 python >= 3.9）"))?,
+            };
             bus.info("env", format!("使用 {system} -m venv 创建虚拟环境"));
             let ok = run_streaming(
                 Command::new(&system)
@@ -256,6 +331,7 @@ impl PythonEnv {
         if !self.venv_python().exists() {
             bail!("虚拟环境创建失败，未找到 {}", self.venv_python().display());
         }
+        self.record_venv_base();
         bus.env("installing", "虚拟环境就绪");
         Ok(())
     }
@@ -394,4 +470,43 @@ pub async fn run_streaming(cmd: &mut Command, bus: &EventBus, source: &str) -> R
     let _ = out_task.await;
     let _ = err_task.await;
     Ok(status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch() -> PathBuf {
+        std::env::temp_dir().join(format!("tts-env-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn base_selection_drives_venv_marker() {
+        let root = scratch();
+        let venv = root.join("venv");
+        let bin = if cfg!(windows) { "Scripts" } else { "bin" };
+        let exe = if cfg!(windows) {
+            "python.exe"
+        } else {
+            "python"
+        };
+        std::fs::create_dir_all(venv.join(bin)).unwrap();
+        std::fs::write(venv.join(bin).join(exe), b"").unwrap();
+
+        let env = PythonEnv::new(root.join("python"), venv.clone());
+        // 没记录 + 未选择 -> 视为一致
+        assert!(!env.base_mismatch());
+        assert_eq!(env.venv_base(), None);
+
+        // 选了新的基础解释器 -> 需要重建
+        env.set_base(Some(PathBuf::from("/opt/python3/bin/python3")));
+        assert!(env.base_mismatch());
+
+        // 记录后一致
+        std::fs::write(venv.join(".tts-base.txt"), "/opt/python3/bin/python3").unwrap();
+        assert_eq!(env.venv_base().as_deref(), Some("/opt/python3/bin/python3"));
+        assert!(!env.base_mismatch());
+
+        std::fs::remove_dir_all(&root).ok();
+    }
 }

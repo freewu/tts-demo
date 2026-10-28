@@ -71,8 +71,39 @@ enum Command {
         #[arg(long)]
         open: bool,
     },
+    /// 管理 python 解释器（系统 / 应用内置）
+    Python {
+        #[command(subcommand)]
+        action: PythonAction,
+    },
     /// 打印运行时信息
     Info,
+}
+
+#[derive(Subcommand, Debug)]
+enum PythonAction {
+    /// 列出可用解释器与已托管版本
+    List {
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// 可下载的版本（来自 python-build-standalone）
+    Versions,
+    /// 下载并安装一个独立版本，例如 3.12
+    Install { version: String },
+    /// 删除应用托管的版本
+    Remove { version: String },
+    /// 选择基础解释器（--system 回到自动探测）
+    Use {
+        path: Option<String>,
+        #[arg(long)]
+        system: bool,
+    },
+    /// 用当前基础解释器重建 venv 并重装依赖
+    Recreate {
+        #[arg(long)]
+        model: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -187,6 +218,79 @@ async fn main() -> Result<()> {
             }
             tts_server::serve(core, addr).await?;
         }
+        Command::Python { action } => match action {
+            PythonAction::List { refresh } => {
+                let report = core.python_report(refresh).await;
+                println!("{}", report.message);
+                println!("平台: {} 可下载: {}", report.platform, report.can_download);
+                println!(
+                    "当前选择: {}",
+                    report
+                        .selected
+                        .as_deref()
+                        .unwrap_or("（自动探测系统 python）")
+                );
+                println!();
+                println!("{:<3} {:<10} {:<8} {:<40} 路径", "", "版本", "来源", "说明");
+                for it in &report.interpreters {
+                    println!(
+                        "{:<3} {:<10} {:<8} {:<40} {}",
+                        if it.selected { "*" } else { " " },
+                        it.version,
+                        it.source,
+                        it.label,
+                        it.path
+                    );
+                }
+                if !report.managed.is_empty() {
+                    println!();
+                    println!(
+                        "应用内置版本（{}，共 {:.1} MB）:",
+                        report.managed.len(),
+                        report.managed_bytes as f64 / 1e6
+                    );
+                    for (ver, path) in &report.managed {
+                        println!("  {ver:<10} {path}");
+                    }
+                }
+            }
+            PythonAction::Versions => {
+                let versions = core.python_available_versions().await?;
+                for v in versions {
+                    println!("{v}");
+                }
+            }
+            PythonAction::Install { version } => {
+                let installed = core.python_install(&version).await?;
+                println!("✅ python {installed} 已安装");
+                println!("提示: 用 `tts python use <path>` 切过去，再 `tts python recreate`");
+            }
+            PythonAction::Remove { version } => {
+                core.python_remove(&version)?;
+                println!("✅ 已删除 python {version}");
+            }
+            PythonAction::Use { path, system } => {
+                if system {
+                    core.python_select(None)?;
+                } else {
+                    let path =
+                        path.ok_or_else(|| anyhow::anyhow!("请提供解释器路径或 --system"))?;
+                    core.python_select(Some(&path))?;
+                }
+                let status = core.env_status().await;
+                if status.base_mismatch {
+                    println!("⚠️ venv 仍由旧解释器创建，运行 `tts python recreate` 生效");
+                }
+            }
+            PythonAction::Recreate { model } => {
+                let extras = match model {
+                    Some(id) => core.spec(&id)?.extras().to_vec(),
+                    None => Vec::new(),
+                };
+                core.python_recreate(&extras).await?;
+                println!("✅ 虚拟环境已重建");
+            }
+        },
         Command::Info => {
             println!("{}", serde_json::to_string_pretty(&core.info())?);
             let status = core.env_status().await;

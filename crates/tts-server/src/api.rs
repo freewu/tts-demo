@@ -87,6 +87,12 @@ pub fn router(core: Arc<Core>) -> Router {
         .route("/synthesize", post(synthesize))
         .route("/env", get(env_status))
         .route("/env/setup", post(env_setup))
+        .route("/python", get(python_report))
+        .route("/python/versions", get(python_versions))
+        .route("/python/install", post(python_install))
+        .route("/python/remove", post(python_remove))
+        .route("/python/select", post(python_select))
+        .route("/python/recreate", post(python_recreate))
         .route("/events", get(events_sse))
         .route("/logs", get(logs))
         .route("/hub/{*repo}", get(hub_probe));
@@ -101,8 +107,10 @@ pub fn router(core: Arc<Core>) -> Router {
     let fallback_core = app_core.clone();
     router = match web_dir {
         Some(dir) => {
+            // SPA 回退：静态文件命中则直接返回，否则交回 index.html 让前端路由接管。
+            // 注意不能使用 `not_found_service`（它会把回退响应强制改成 404）。
             let index = dir.join("index.html");
-            router.fallback_service(ServeDir::new(dir).not_found_service(ServeFile::new(index)))
+            router.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
         }
         None => router.fallback(move || {
             let core = fallback_core.clone();
@@ -219,6 +227,107 @@ struct SetupReq {
     /// 同时准备该模型的权重
     #[serde(default)]
     prepare: bool,
+}
+
+// ---------------------------------------------------------------- python 管理
+
+#[derive(Debug, Default, Deserialize)]
+struct RefreshQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn python_report(
+    State(app): State<Arc<AppState>>,
+    Query(q): Query<RefreshQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let report = app.core.python_report(q.refresh).await;
+    let env = app.core.env_status().await;
+    Ok(Json(json!({ "report": report, "env": env })))
+}
+
+async fn python_versions(State(app): State<Arc<AppState>>) -> Json<Value> {
+    match app.core.python_available_versions().await {
+        Ok(versions) => Json(json!({ "ok": true, "versions": versions })),
+        Err(err) => Json(json!({ "ok": false, "versions": [], "error": err.to_string() })),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct VersionReq {
+    version: String,
+}
+
+async fn python_install(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<VersionReq>,
+) -> Result<Json<Value>, ApiError> {
+    let core = app.core.clone();
+    let version = req.version.clone();
+    tokio::spawn(async move {
+        match core.python_install(&version).await {
+            Ok(installed) => core
+                .events
+                .info("python", format!("python {installed} 安装完成")),
+            Err(err) => core
+                .events
+                .error("python", format!("安装 python {version} 失败: {err}")),
+        }
+    });
+    Ok(Json(
+        json!({ "ok": true, "started": true, "version": req.version }),
+    ))
+}
+
+async fn python_remove(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<VersionReq>,
+) -> Result<Json<Value>, ApiError> {
+    app.core.python_remove(&req.version)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SelectReq {
+    /// 空 / 缺省表示回到系统自动探测
+    #[serde(default)]
+    path: Option<String>,
+}
+
+async fn python_select(
+    State(app): State<Arc<AppState>>,
+    body: Option<Json<SelectReq>>,
+) -> Result<Json<Value>, ApiError> {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    app.core.python_select(req.path.as_deref())?;
+    let env = app.core.env_status().await;
+    Ok(Json(json!({ "ok": true, "env": env })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RecreateReq {
+    /// 为空则重装全部 extras
+    #[serde(default)]
+    model: Option<String>,
+}
+
+async fn python_recreate(
+    State(app): State<Arc<AppState>>,
+    body: Option<Json<RecreateReq>>,
+) -> Result<Json<Value>, ApiError> {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let core = app.core.clone();
+    let extras = match req.model.as_deref() {
+        Some(id) => core.spec(id)?.extras().to_vec(),
+        None => Vec::new(),
+    };
+    tokio::spawn(async move {
+        if let Err(err) = core.python_recreate(&extras).await {
+            core.events
+                .error("python", format!("重建虚拟环境失败: {err}"));
+        }
+    });
+    Ok(Json(json!({ "ok": true, "started": true })))
 }
 
 async fn env_setup(
