@@ -10,6 +10,7 @@ func Root(cx *core.Scope) core.Node {
 	u.setupTheme()
 	cx.SetTitle("TTS Manager")
 	cx.SetWindowFrame(core.WindowFrame{Width: 1180, Height: 820})
+	appShell.bind(cx) // 托盘 / 第二个实例的请求要靠它回到 UI 线程
 	u.connect()
 	u.poll()
 
