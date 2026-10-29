@@ -26,13 +26,17 @@ ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 WEB_PORT = 5273  # 与 web/vite.config.ts 的 server.port 保持一致
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import goutil  # noqa: E402
+
 
 def which(name: str) -> str:
     path = shutil.which(name)
     if not path:
         raise SystemExit(
             f"[dev] 找不到 {name}，请先安装并确保它在 PATH 中可用。"
-            "\n      提示：Rust 用 rustup 安装，Node 用 nvm/fnm/官方安装包。"
+            "\n      提示：Go 用官方安装包（1.25+），Node 用 nvm/fnm/官方安装包。"
         )
     return path
 
@@ -250,7 +254,6 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, _term)
 
-    cargo = which("cargo")
     npm = which("npm")
 
     if not (WEB / "node_modules").exists():
@@ -266,11 +269,16 @@ def main(argv: list[str] | None = None) -> int:
     env = os.environ.copy()
     env["TTS_PORT"] = str(args.port)
 
+    server_exe = goutil.ensure("tts-server", "./cmd/tts-server")
+    if server_exe is None:
+        print("[dev] 编译后端失败（看上面的 go build 输出）", file=sys.stderr)
+        return 1
+
     api = f"http://127.0.0.1:{args.port}"
-    print(f"[dev] 启动后端 {api}（cargo run -p tts-server）", flush=True)
+    print(f"[dev] 启动后端 {api}（{server_exe}）", flush=True)
     procs: list[subprocess.Popen] = []
     server = subprocess.Popen(
-        [cargo, "run", "-p", "tts-server", "--", "--port", str(args.port)],
+        [str(server_exe), "--port", str(args.port)],
         cwd=ROOT,
         env=env,
     )

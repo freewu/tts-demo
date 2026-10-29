@@ -90,7 +90,9 @@ func findServer() (string, bool) {
 	name := exeName()
 	var candidates []string
 	if root := repoRoot(); root != "" {
+		// bin/ 是 scripts/goutil.py 的产物目录（just build / just dev 都落这里）
 		candidates = append(candidates,
+			filepath.Join(root, "bin", name),
 			filepath.Join(root, "target", "release", name),
 			filepath.Join(root, "target", "debug", name),
 		)
@@ -144,6 +146,8 @@ func startServer(ctx context.Context, cl *client, onStatus func(string)) error {
 		return errors.New("没找到 tts-server：先 `just build`（或设置 TTS_SERVER 指向可执行文件）")
 	}
 	cmd := exec.Command(bin, "--port", apiPort())
+	// 后端是控制台程序：不隐藏的话，桌面壳一起来先闪一个 cmd 黑框
+	cmd.SysProcAttr = hiddenProcAttr()
 	if root := repoRoot(); root != "" {
 		cmd.Dir = root
 	}
@@ -200,6 +204,7 @@ func stopServer() {
 	if runtime.GOOS == "windows" {
 		// 进程树要一起收掉，否则 python worker 会留在后台。
 		kill := exec.Command("taskkill", "/F", "/T", "/PID", fmt.Sprint(proc.cmd.Process.Pid))
+		kill.SysProcAttr = hiddenProcAttr()
 		_ = kill.Run()
 	} else {
 		_ = proc.cmd.Process.Kill()

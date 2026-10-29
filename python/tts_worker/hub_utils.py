@@ -2,7 +2,7 @@
 
 显式支持 `HF_ENDPOINT`，方便用 hf-mirror.com 之类的镜像。
 
-下载时会逐文件上报结构化进度（字节数 + 文件数），Rust 侧汇总成
+下载时会逐文件上报结构化进度（字节数 + 文件数），Go 服务端汇总成
 `/api/models` 里的 `weights` 字段，UI 据此画进度条；进度只在内存里，
 真正的续传靠 huggingface_hub 自己的 `.incomplete` 文件。
 """

@@ -14,7 +14,7 @@ import (
 
 // ------------------------------------------------------------------ API 类型
 //
-// 与 tts-server 的 JSON 保持一一对应（crates/tts-server/src/api.rs）。
+// 与 tts-server 的 JSON 保持一一对应（internal/api/api.go）。
 
 // Voice 是模型声明的一个音色。
 type Voice struct {

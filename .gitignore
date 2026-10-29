@@ -1,5 +1,4 @@
-/target
-**/target
+/bin/
 node_modules/
 web/dist/
 desktop/dist/
@@ -16,6 +15,8 @@ web/*.tsbuildinfo
 /audio/
 .DS_Store
 python/**/__pycache__/
+__pycache__/
+*.pyc
 python/**/*.egg-info/
 python/.venv/
 .env

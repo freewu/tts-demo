@@ -474,13 +474,13 @@ func TestSpawnDisabled(t *testing.T) {
 //
 //	TTS_SPAWN_PROBE=1 TTS_PORT=8853 go test -run TestSpawnRealBackend ./...
 //
-// 需要先把后端编出来（`just build` 或 `cargo build -p tts-server`）。
+// 需要先把后端编出来（`just build` 或 `just build-go`，产物在 bin/tts-server）。
 func TestSpawnRealBackend(t *testing.T) {
 	if os.Getenv("TTS_SPAWN_PROBE") == "" {
 		t.Skip("设置 TTS_SPAWN_PROBE=1 才会真的拉起 tts-server")
 	}
 	if bin, ok := findServer(); !ok {
-		t.Fatalf("没找到 tts-server（先 cargo build -p tts-server）")
+		t.Fatalf("没找到 tts-server（先 `just build-go`，产物在 bin/）")
 	} else {
 		t.Logf("使用后端 %s", bin)
 	}

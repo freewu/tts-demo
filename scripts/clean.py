@@ -9,18 +9,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-TARGETS = [
-    "target",
-    "crates/tts-desktop/target",
+BUILD_TARGETS = ["bin"]
+ALL_TARGETS = [
+    "bin",
     "web/node_modules",
     "web/dist",
     "dist",
     ".runtime",
+    "desktop/dist",
+    ".tmp",
 ]
 
 
-def main() -> int:
-    for rel in TARGETS:
+def main(argv: list[str]) -> int:
+    """不带参数 = 全清；`build` = 只清编译产物（bin/）。"""
+    targets = BUILD_TARGETS if argv[:1] == ["build"] else ALL_TARGETS
+    for rel in targets:
         path = ROOT / rel
         if path.is_dir():
             shutil.rmtree(path, ignore_errors=True)
@@ -33,4 +37,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

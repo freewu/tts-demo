@@ -1,11 +1,11 @@
-# TTS Manager —— Rust(axum) 后端 + NSGo(Go) 原生桌面 + React Web + 内置 Python 环境
+# TTS Manager —— Go 后端 + NSGo(Go) 原生桌面 + React Web + 内置 Python 环境
 #
 # 跨平台：Windows 用 cmd，其余用 bash（不依赖 cygpath / Git Bash）。
 # 需要脚本逻辑的配方都收敛到 scripts/*.py，Windows 下无额外依赖。
 #
 # 这里只留「用户视角」的命令：编译后端 / 跑桌面 / 跑前端 / 管理模型。
-# cargo 的具体参数都藏进 scripts/cli.py 与 scripts/desktop.py，
-# 免得 Windows / WSL / Linux 三套 shell 各写一份。
+# go build 的具体参数都藏进 scripts/goutil.py、scripts/cli.py 与 scripts/desktop.py，
+# 免得 Windows / WSL / Linux 三套 shell 各写一份。产物统一落在 bin/。
 #
 #   just --list      查看全部命令
 #   just doctor      环境自检
@@ -35,7 +35,7 @@ doctor:
 
 # ---------------------------------------------------------------- 依赖
 
-# 装前端依赖（Rust 组件由 rust-toolchain.toml 固定，不用手动加）
+# 装前端依赖（Go 无需手动装依赖，首次 build 会自己拉）
 setup: web-install
 
 # 安装前端依赖
@@ -77,7 +77,7 @@ web-build:
 desktop: web-build
     {{PY}} scripts/desktop.py run
 
-# 打包桌面壳到 target/（自带后端探测，可用 TTS_SERVER 指定）
+# 打包桌面壳到 bin/（自带后端探测，可用 TTS_SERVER 指定）
 desktop-build: build
     {{PY}} scripts/desktop.py build
 
@@ -165,23 +165,27 @@ python-use-system:
 python-recreate model="":
     {{CLI}} python recreate {{if model == "" { "" } else { "--model " + model }}}
 
-# ---------------------------------------------------------------- 后端（Rust）
+# ---------------------------------------------------------------- 后端（Go）
 
-# 编译后端（release：target/release/tts-server 与 tts）+ 前端
+# 编译后端（bin/tts-server 与 bin/tts）+ 前端
 build: web-build
-    cargo build --release --workspace
+    {{PY}} scripts/build.py
+
+# 只编后端，不碰前端
+build-go:
+    {{PY}} scripts/build.py --skip-web
 
 # 格式化后端
 fmt:
-    cargo fmt --all
+    {{PY}} scripts/build.py fmt
 
 # 后端静态检查
 lint:
-    cargo clippy --workspace --all-targets -- -D warnings
+    {{PY}} scripts/build.py lint
 
 # 后端测试
 test:
-    cargo test --workspace
+    {{PY}} scripts/build.py test
 
 # python worker 测试（进度聚合 / 音频工具）
 py-test:
@@ -204,7 +208,7 @@ package: build desktop-build
 
 # 清后端产物
 clean:
-    cargo clean
+    {{PY}} scripts/clean.py build
 
 # 全清（含 node_modules / web/dist / dist / .runtime）
 clean-all:

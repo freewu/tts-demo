@@ -8,7 +8,7 @@ WSL 里的 `go` 是 Linux 版（只能编出 Linux 二进制，窗口根本不�
 
 用法：
     python scripts/desktop.py run      # 编译（含图标资源）并启动窗口
-    python scripts/desktop.py build    # 产物写到 target/
+    python scripts/desktop.py build    # 产物写到 bin/
     python scripts/desktop.py check    # gofmt + vet + test
     python scripts/desktop.py vet|test|fmt
 """
@@ -25,6 +25,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DESKTOP = ROOT / "desktop"
 GO = os.environ.get("TTS_GO", "go")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import goutil  # noqa: E402
 
 
 def _wsl() -> bool:
@@ -153,30 +157,27 @@ def newest_build(target: str) -> Path | None:
 
 def server_binary() -> Path | None:
     """已编好的 tts-server（桌面壳自己拉起后端时用）。"""
-    for profile in ("release", "debug"):
-        candidate = ROOT / "target" / profile / ("tts-server" + exe_suffix())
-        if candidate.is_file():
-            return candidate
-    return None
+    return goutil.find("tts-server")
 
 
 def ensure_server() -> int:
-    """桌面壳不会自己编译后端：缺了就补一次 `cargo build -p tts-server`。"""
+    """桌面壳不会自己编译后端：缺了就补一次 `go build ./cmd/tts-server`。"""
     if server_binary() or os.environ.get("TTS_SERVER"):
         return 0
-    print("[desktop] 还没有 tts-server，先编译后端（cargo build -p tts-server）", flush=True)
-    return _run([os.environ.get("CARGO") or "cargo", "build", "-p", "tts-server"])
+    print("[desktop] 还没有 tts-server，先编译后端（go build ./cmd/tts-server）", flush=True)
+    return 0 if goutil.build("tts-server", "./cmd/tts-server") else 1
 
 
 def cmd_run() -> int:
     """编译（走 nsgo，图标才对）再启动窗口。
 
     不用 `go run`：它会留一个中间可执行文件 + 子进程，Ctrl-C 收不干净，
-    窗口崩了也看不出是谁崩的。先出包到 target/ 再跑，路径好找、日志好贴。
+    窗口崩了也看不出是谁崩的。先出包到 bin/ 再跑，路径好找、日志好贴。
     """
     if ensure_server() != 0:
         return 1
-    exe = ROOT / "target" / ("tts-manager-desktop-dev" + exe_suffix())
+    exe = goutil.BIN / ("tts-manager-desktop-dev" + exe_suffix())
+    exe.parent.mkdir(parents=True, exist_ok=True)
     if nsgo_build(exe) != 0:
         return 1
     print(f"[desktop] 启动 {exe}（后端要么已经在跑，要么由它自己拉起）", flush=True)
@@ -186,7 +187,7 @@ def cmd_run() -> int:
 
 
 def cmd_build() -> int:
-    return nsgo_build(ROOT / "target" / ("tts-manager-desktop" + exe_suffix()))
+    return nsgo_build(goutil.BIN / ("tts-manager-desktop" + exe_suffix()))
 
 
 def cmd_check() -> int:

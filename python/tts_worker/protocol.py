@@ -39,7 +39,7 @@ def progress(
     """上报进度。
 
     `extra` 用来带结构化细节（下载时是 bytes / total_bytes / files_done /
-    files_total / file），Rust 侧会原样转成 SSE 事件，UI 就能画进度条。
+    files_total / file），Go 服务端会原样转成 SSE 事件，UI 就能画进度条。
     """
     payload: Dict[str, Any] = {
         "type": "progress",

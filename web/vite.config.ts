@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// 开发态：API 请求代理到 Rust 服务（默认 8848）
+// 开发态：API 请求代理到 Go 服务（tts-server，默认 8848）
 const target = process.env.TTS_API ?? "http://127.0.0.1:8848";
 
 export default defineConfig({

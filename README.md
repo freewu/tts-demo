@@ -1,6 +1,6 @@
 # TTS Manager
 
-一个可切换 TTS 模型的本地管理器：**Rust（axum 服务端）+ NSGo（Go 原生桌面壳）+ React 前端 + 内置 Python 运行时 + justfile**。
+一个可切换 TTS 模型的本地管理器：**Go（net/http 服务端）+ NSGo（Go 原生桌面壳）+ React 前端 + 内置 Python 运行时 + justfile**。
 
 - 一个 UI 里列出所有已注册的 TTS 模型，每张卡只有一个动作按钮：**下载 / 启用 / 禁用**（权重没下完就只给「下载」）。
 - 每个模型的 Python 依赖装在**项目自带的 venv** 里，不污染系统的 Python。
@@ -9,7 +9,7 @@
 
 ```
 ┌─────────────┐   HTTP/SSE   ┌──────────────┐   JSONL stdio   ┌────────────────┐
-│ React 前端   │ ───────────▶ │ Rust 服务端   │ ──────────────▶ │ python worker  │
+│ React 前端   │ ───────────▶ │ Go 服务端     │ ──────────────▶ │ python worker  │
 │ (Vite)      │              │ tts-server   │                 │ (每模型一个进程) │
 └─────────────┘              └──────────────┘                 └────────────────┘
         ▲                            ▲                                  │
@@ -20,7 +20,7 @@
 
 | 层 | 选型 |
 | --- | --- |
-| 服务端 | Rust 2021（MSRV 1.85）+ `axum` + `tokio` + `rust-embed` |
+| 服务端 | Go 1.25+（标准库 `net/http` + `go:embed`，唯一依赖 `BurntSushi/toml`） |
 | 桌面壳 | Go + [NSGo](https://oneo-me.github.io/nsgo/)（Native UI，Go 版 Native Shell） |
 | 前端 | React 18 + TypeScript + Vite |
 | 运行时 | Python（uv 优先，回退 `venv` + `pip`），每模型可装不同 extras |
@@ -30,18 +30,29 @@
 
 ```
 .
-├── Cargo.toml                  # workspace: core / server / cli
+├── go.mod                      # module github.com/bluefrog/tts-manager
 ├── justfile                    # 所有常用入口（just --list）
 ├── config/models.toml          # 模型清单（可被用户配置覆盖）
-├── crates/
-│   ├── tts-core/               # 模型清单、Python 环境、worker 进程、HF 探测、事件总线
-│   ├── tts-server/             # axum HTTP + SSE + 静态资源托管
-│   └── tts-cli/                # `tts` 命令行
+├── assets.go / catalog.go      # go:embed：python worker 源码 + 默认模型清单
+├── cmd/
+│   ├── tts-server/             # HTTP + SSE + 静态资源托管（bin/tts-server）
+│   └── tts/                    # `tts` 命令行（bin/tts）
+├── internal/
+│   ├── core/                   # 门面：list / prepare / activate / synthesize / 权重状态
+│   ├── api/                    # 路由、SSE、静态文件、错误码
+│   ├── models/                 # 模型清单解析与多来源合并
+│   ├── paths/                  # 目录布局（TTS_HOME / venv / 模型缓存 / 产物）
+│   ├── pyenv/                  # venv 创建、extras 安装、worker 启动命令
+│   ├── pythons/                # 应用内下载托管的 CPython 版本
+│   ├── worker/                 # 子进程生命周期 + JSONL 收发
+│   ├── hub/                    # HF Hub 元数据探测（官方站 → 镜像）
+│   ├── events/                 # 事件总线（环形缓冲 + SSE 广播）
+│   └── history/                # 生成记录（产物目录 + sidecar）
 ├── desktop/                    # NSGo 原生桌面壳（独立 Go module，自带后端探测）
 │   └── assets/Icon.png         # 应用图标（scripts/make_icon.py 从 logo.png 生成）
 ├── logo.png                    # 图标源文件（绿色标记，非正方形，脚本会补成正方形）
 ├── scripts/                    # 跨平台脚本：dev / desktop / cli / package / clean / doctor / make_icon
-├── python/                     # 内置 worker 源码（RustEmbed 打进二进制）
+├── python/                     # 内置 worker 源码（`go:embed` 打进二进制）
 │   └── tts_worker/
 │       ├── protocol.py         # JSONL 协议（stdout 防护）
 │       ├── engines/            # mock / edge / hf-transformers
@@ -51,12 +62,12 @@
 
 ## 快速开始
 
-前置：Rust（`rustup`）、Node 18+、Python 3.10+、[`just`](https://github.com/casey/just)；
-桌面壳额外需要 Go 1.25+（不想用桌面壳可以不装）。
+前置：Go 1.25+、Node 18+、Python 3.10+、[`just`](https://github.com/casey/just)。
+服务端和桌面壳用的是同一个 Go（`TTS_GO` 可覆盖），不需要 Rust 工具链。
 
 ```bash
-just doctor       # 先自检 rust / node / python / 目录
-just setup        # 装前端依赖（rustfmt/clippy 由 rust-toolchain.toml 固定）
+just doctor       # 先自检 go / node / python / 目录
+just setup        # 装前端依赖（Go 依赖首次 build 自己拉）
 just env          # 创建 venv 并安装 worker（含所有模型 extras）
 just dev          # 后端 :8848 + Vite :5273，起来后自动打开浏览器
 just desktop      # NSGo 原生窗口（复用同一个后端）
@@ -73,10 +84,10 @@ justfile 在 Windows 上使用 `cmd` 作为配方 shell，**不需要 Git Bash /
 带逻辑的配方（dev / package / clean / doctor / desktop / **cli**）都是 `scripts/*.py`，
 只要求 `python` 在 PATH 里（没有 `python` 时用 `set TTS_PY=py`，`.env` 里写 `TTS_PY=py` 也可以）。
 
-justfile 里不再有 `cargo run`：`just list/prepare/activate/say/settings/history/python-*`
-统一走 `scripts/cli.py`，它优先用 `target/{release,debug}/tts`（取**较新**的那个），
-没有才退回 `cargo run -p tts-cli`；`just desktop` 缺后端时会自己补一次 `cargo build -p tts-server`。
-Rust 只剩四条「后端自己的事」：`just build / fmt / lint / test`。
+justfile 里没有任何 `cargo`：`just list/prepare/activate/say/settings/history/python-*`
+统一走 `scripts/cli.py`，它用 `scripts/goutil.py` 找（必要时自动编）`bin/tts`；
+`just desktop` 缺后端时会自己补一次 `just build`。
+Go 只剩四条「后端自己的事」：`just build / fmt / lint / test`。
 
 ```powershell
 just doctor
@@ -100,7 +111,7 @@ just say "你好，这是 Mock 引擎" mock formant 1.0 out.wav
 just server        # 打开 http://127.0.0.1:8848
 ```
 
-生产态：`just web-build` 之后 `just server`，前端由 Rust 直接托管在同一端口。
+生产态：`just web-build` 之后 `just server`，前端由 Go 直接托管在同一端口（`go:embed` 之外的 `web/dist` 走 `ServeFile`）。
 
 ## 常用命令
 
@@ -122,7 +133,7 @@ just deactivate breeze-tts-2
 just say "文本" breeze-tts-2 <voice> 1.0 out.wav
 just probe           # 探测 HF 仓库结构
 just desktop         # NSGo 原生桌面壳（会自动构建后端）
-just check           # fmt + clippy + Rust/前端/桌面壳测试
+just check           # gofmt + go vet + go test + python + 前端 + 桌面壳
 ```
 
 ## 模型
@@ -199,7 +210,7 @@ local_dir = "/path/to/weights"
 
 「下载」= 装 python 依赖 + 下载权重（桌面/Web 上不再有单独的「准备」按钮），下载过程有进度：worker 逐文件上报
 `bytes / total_bytes / files_done / files_total / file / file_bytes / file_total_bytes`，
-Rust 侧聚合成 `/api/models` 里每个模型的 `weights` 字段，三端（Web / NSGo 桌面壳 / CLI）都能看到。
+Go 侧聚合成 `/api/models` 里每个模型的 `weights` 字段，三端（Web / NSGo 桌面壳 / CLI）都能看到。
 
 下载卡片的进度区是**两行**：
 
@@ -270,6 +281,9 @@ wav / mp3 都能放 —— 以前用 `Media.SoundPlayer` 只认 wav，edge-tts �
 | GET | `/api/env` · POST `/api/env/setup` | 查看 / 准备 Python 环境 |
 | GET | `/api/hub/{owner}/{repo}` | 探测 HF 仓库（文件、体积、结构提示） |
 | GET | `/api/logs` · `/api/events` | 历史日志 / SSE 实时事件 |
+| GET | `/api/python` | 解释器清单 + 应用内托管版本 |
+| GET | `/api/python/versions` | 可下载的 CPython 版本（python-build-standalone） |
+| POST | `/api/python/{install,remove,select,recreate}` | 下载 / 删除内置版本、切换基础解释器、重建 venv |
 | GET | `/audio/{file}` | 合成的音频（wav / mp3） |
 
 ```bash
@@ -345,12 +359,12 @@ just python-remove 3.12.16       # 删除内置版本
 ## 桌面壳（NSGo / Go）
 
 `desktop/` 是一个独立的 Go module，UI 用 [NSGo](https://oneo-me.github.io/nsgo/) 直接画原生控件，
-业务逻辑**完全复用** Rust 的 `tts-server`（同一套 HTTP/SSE API，不重复实现模型与 venv 管理）：
+业务逻辑**完全复用** Go 的 `tts-server`（同一套 HTTP/SSE API，不重复实现模型与 venv 管理）：
 
 ```bash
 just icon             # 从 logo.png 重新生成各端图标（需 Pillow）
 just desktop          # 装前端 + debug 后端，再开窗口（后端没在跑就自己拉起）
-just desktop-build    # 打包到 target/tts-manager-desktop(.exe)
+just desktop-build    # 打包到 bin/tts-manager-desktop(.exe)
 just desktop-check    # gofmt + go vet + 无头 UI 测试（nsgotest 真实布局）
 just desktop-fmt      # 只格式化 desktop/ 的 Go 代码
 ```
@@ -366,7 +380,7 @@ Windows / 原生 Linux / macOS 直接透传系统 `go`（`TTS_GO` 可覆盖）�
 桌面壳侧栏的品牌图也是同一份 `go:embed`）。
 
 启动顺序：先 `GET /api/health`；已经在跑（例如 `just dev`）就直接连，否则在
-`target/release` / `target/debug` / 同目录 / `PATH` 里找 `tts-server` 并拉起，
+`bin/` / 同目录 / `PATH` 里找 `tts-server` 并拉起，
 退出时连它的 python worker 一起收掉。可用环境变量覆盖：
 
 | 变量 | 作用 |
@@ -377,6 +391,11 @@ Windows / 原生 Linux / macOS 直接透传系统 `go`（`TTS_GO` 可覆盖）�
 | `TTS_NO_PLAY` | 不真正调用系统播放器（测试用） |
 | `TTS_GO` | justfile 里用的 go 可执行文件 |
 | `TTS_NO_PREWARM` | 跳过启动时的 Hub 预热探测（离线/测试） |
+
+**后端不出黑框**（Windows）：桌面壳是 `-H=windowsgui` 编的，但 `tts-server` 和收进程树用的
+`taskkill` 都是控制台程序，直接 `Start()` 会各自新开一个 cmd 窗口。所以这两处都带
+`SysProcAttr{HideWindow: true, CreationFlags: CREATE_NO_WINDOW}` 起（`desktop/spawn_windows.go`，
+非 Windows 返回 nil）；后端再用 `CREATE_NO_WINDOW` 传给 uv / python worker，一路都不会闪窗。
 
 **托盘与单实例**（Windows）：关窗口只是收进托盘，后端和 python worker 继续跑，点托盘图标
 （或再启动一次应用）就能把窗口叫回来；真正退出走托盘右键的「退出」。
@@ -401,8 +420,9 @@ Toast（`Position: Fixed`，不占布局，可手动关）。
 
 | 命令 | 覆盖 |
 | --- | --- |
+| `just test` | 后端单测（清单合并 / 目录布局 / 权重门禁 / Hub 解析与端点回退 / API 错误码与 SSE） |
 | `just py-test` | python worker 单测（下载进度聚合 / 当前文件名 / 音频往返） |
-| `go test ./...` | 假后端 + 真实交互（列表 / 权重门禁 / 启用 / 合成进度 / 设置 / 生成记录 / 解释器页） |
+| `cd desktop && go test ./...` | 假后端 + 真实交互（列表 / 权重门禁 / 启用 / 合成进度 / 设置 / 生成记录 / 解释器页） |
 | `TTS_API_PROBE=http://127.0.0.1:8848 go test -run TestReal ./...` | 真实后端契约 + 真实数据渲染 |
 | `TTS_SPAWN_PROBE=1 go test -run TestSpawnRealBackend ./...` | 连不上时自动拉起 `tts-server` 的进程管理 |
 
@@ -415,7 +435,7 @@ Toast（`Position: Fixed`，不占布局，可手动关）。
 - 单文件下载是一路串行的（为了把文件名/单文件进度报准）；大仓库的多文件并行暂未使用。
 - `YourTTS` 的权重是 CC BY-NC-ND 4.0，请勿商用。
 - 桌面壳需要 Go 1.25+；首次 `just desktop` 会下载 NSGo 依赖（`purego` 等，几 MB）。
-- 桌面壳的试听走系统播放器（Windows `Media.SoundPlayer`，只支持 wav，正好是 worker 的输出格式）。
+- 桌面壳的试听：Windows 走 MCI（winmm，wav / mp3 / flac 都能放），macOS `afplay`，Linux `paplay` / `aplay` / `ffplay`。
 - 托盘只有 Windows 实现了（自己调 `Shell_NotifyIcon`，NSGo 没有托盘 API）；macOS / Linux 上关窗口就等于退出。
 - 单实例用的是一个本地端口标记（不是锁文件）：被任务管理器强杀后端口立刻释放，不会留假锁。
 - 在 WSL 里用 `VAR=x ./tts-server.exe` 启动 Windows 版可执行文件时，`VAR` **不会**传进 Windows 进程

@@ -14,7 +14,7 @@ import (
 //
 //	TTS_API_PROBE=http://127.0.0.1:8848 go test -run TestReal ./...
 //
-// 它们验证 Go 侧的解析与渲染跟 Rust 后端的真实 JSON 对得上。
+// 它们验证 Go 侧的解析与渲染跟真实后端的 JSON 对得上。
 func probeBase(t *testing.T) string {
 	t.Helper()
 	base := os.Getenv("TTS_API_PROBE")

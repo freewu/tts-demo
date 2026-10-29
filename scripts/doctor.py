@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""环境自检：打印 os / rust / node / python / 关键目录状态。"""
+"""环境自检：打印 os / go / node / python / 关键目录状态。"""
 
 from __future__ import annotations
 
@@ -31,21 +31,20 @@ def main() -> int:
     print("TTS Manager 环境自检")
     print(f"  仓库         {ROOT}")
     line("os", f"{sys.platform} / python {sys.version.split()[0]}")
-    line("rustc", run(["rustc", "-V"]))
-    line("cargo", run(["cargo", "-V"]))
+    line("go", run(["go", "version"]))
     line("node", run(["node", "-v"]))
     line("npm", run(["npm", "-v"]))
     line("python", run([sys.executable, "-V"]))
     line("uv", run(["uv", "--version"]))
-    line("go", run(["go", "version"]))
 
     print("\n  可选工具")
     for tool in ("just", "git", "curl"):
         line(tool, shutil.which(tool) or "未找到")
 
     print("\n  目录")
-    for rel in ("Cargo.toml", "justfile", "web/package.json", "web/node_modules",
-                "web/dist", ".runtime", "config/models.toml", "desktop/go.mod"):
+    for rel in ("go.mod", "justfile", "web/package.json", "web/node_modules",
+                "web/dist", ".runtime", "config/models.toml", "desktop/go.mod",
+                "bin/tts-server", "bin/tts"):
         path = ROOT / rel
         line(rel, "存在" if path.exists() else "缺失")
 
@@ -53,7 +52,7 @@ def main() -> int:
     line("TTS_HOME", env_home or "（未设置，使用系统数据目录）")
     line("HF_ENDPOINT", os.environ.get("HF_ENDPOINT") or "（默认 huggingface.co）")
     print("\n  提示：缺少 python 环境时运行 `just env`；缺少前端依赖时运行 `just web-install`；")
-    print("        桌面壳需要 Go 1.25+（`just desktop` 会自己拉 NSGo 依赖）。")
+    print("        后端 / 桌面壳都需要 Go 1.25+（`just build` 编后端，`just desktop` 开窗口）。")
     return 0
 
 
