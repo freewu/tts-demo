@@ -49,6 +49,66 @@ def write_wav(path: str, samples: Any, sample_rate: int, mono: bool = True) -> s
     return path
 
 
+def read_wav(path: str) -> List[float]:
+    """读回 WAV（多声道取均值混单声道），返回 [-1, 1] 浮点样本。
+
+    第三方 TTS 引擎（coqui / edge）写出来的 wav 编码不一定是 16bit，
+    装了 soundfile 就交给它（float32 / int24 / 多声道都能读），
+    没装时退回标准库，只保证 16bit PCM。
+    """
+    try:
+        import soundfile as sf  # type: ignore
+
+        data, _ = sf.read(path, dtype="float32", always_2d=True)
+        frames = data.tolist()
+        return [float(sum(row) / len(row)) for row in frames] if frames else []
+    except ImportError:
+        pass
+    except Exception:
+        # soundfile 读不了（极少数格式）→ 再试标准库
+        pass
+
+    with wave.open(path, "rb") as wf:
+        channels = wf.getnchannels()
+        width = wf.getsampwidth()
+        frames = wf.readframes(wf.getnframes())
+    if width != 2:
+        raise ValueError(
+            f"标准库只能读 16bit PCM wav（实际 {width * 8}bit），"
+            f"请安装 soundfile 后重试：{path}"
+        )
+    count = len(frames) // 2
+    data = struct.unpack("<%dh" % count, frames[: count * 2])
+    samples = [v / 32768.0 for v in data]
+    if channels > 1:
+        samples = [
+            sum(samples[i : i + channels]) / channels
+            for i in range(0, len(samples) - channels + 1, channels)
+        ]
+    return samples
+
+
+def wav_duration_ms(path: str) -> int:
+    """只读文件头算时长（不解码样本），报告时长时用它更稳。"""
+    try:
+        with wave.open(path, "rb") as wf:
+            rate = wf.getframerate() or 0
+            frames = wf.getnframes()
+        if rate:
+            return int(frames / float(rate) * 1000)
+    except Exception:
+        pass
+    try:
+        import soundfile as sf  # type: ignore
+
+        info = sf.info(path)
+        if info.samplerate:
+            return int(info.frames / float(info.samplerate) * 1000)
+    except Exception:
+        pass
+    return 0
+
+
 def duration_ms(samples: Any, sample_rate: int) -> int:
     if not sample_rate:
         return 0

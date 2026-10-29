@@ -94,7 +94,11 @@ def human_bytes(n: float) -> str:
 
 
 class _Progress:
-    """把多个文件的 tqdm 进度聚合成一条「总进度」，并节流上报。"""
+    """把多个文件的 tqdm 进度聚合成一条「总进度」，并节流上报。
+
+    除了总字节数，还记住「当前在下的那个文件」（tqdm 的 desc 就是文件名），
+    UI 可以显示成「3/12 文件 · model-00001.safetensors · 1.2 / 2.8 GiB · 42%」。
+    """
 
     def __init__(self, total_bytes: int = 0, files_total: int = 0, interval: float = 0.4):
         self._lock = threading.Lock()
@@ -102,6 +106,10 @@ class _Progress:
         self.files_total = int(files_total or 0)
         self._closed_bytes = 0
         self._active: Dict[int, int] = {}
+        self._bars: Dict[int, Dict[str, Any]] = {}
+        self._closed_files: Dict[str, int] = {}
+        self._counted: set = set()
+        self._sizes: Dict[str, int] = {}
         self._files_done = 0
         self._interval = interval
         self._last_emit = 0.0
@@ -111,6 +119,7 @@ class _Progress:
     def tick(self, bar: Any) -> None:
         with self._lock:
             self._active[id(bar)] = max(int(getattr(bar, "n", 0) or 0), 0)
+            self._remember(bar)
             if self.total_bytes <= 0 and getattr(bar, "total", None):
                 # API 没给出体积时，用 tqdm 自己看到的总量兜底
                 self.total_bytes = int(bar.total)
@@ -118,21 +127,65 @@ class _Progress:
 
     def close(self, bar: Any) -> None:
         with self._lock:
+            name = self._bar_name(bar)
             got = max(int(getattr(bar, "n", 0) or 0), 0)
             self._active.pop(id(bar), None)
-            self._closed_bytes += got
-            self._files_done += 1
+            self._bars.pop(id(bar), None)
+            # 同一个文件可能有多条 bar（下载 / 落盘重建），按「取最大值」算，
+            # 既不会重复计数，也不会因为重试而多算。
+            prev = self._closed_files.get(name, 0)
+            if got > prev:
+                self._closed_bytes += got - prev
+                self._closed_files[name] = got
+            if name not in self._counted:
+                self._counted.add(name)
+                self._files_done += 1
         self._maybe_emit(force=True)
+
+    @staticmethod
+    def _bar_name(bar: Any) -> str:
+        """tqdm 条对应的文件名：优先用我们挂上去的真名，其次看 desc。"""
+        name = str(getattr(bar, "_tts_file", "") or "").strip()
+        if name:
+            return name
+        desc = str(getattr(bar, "desc", "") or "").strip()
+        for suffix in (": downloading bytes", ": reconstructing file"):
+            if desc.endswith(suffix):
+                desc = desc[: -len(suffix)]
+        return desc
+
+    def _remember(self, bar: Any) -> None:
+        """记下一个 tqdm 条对应的文件名与它自己的总字节数。"""
+        name = self._bar_name(bar)
+        total = getattr(bar, "total", None)
+        self._bars[id(bar)] = {
+            "name": name,
+            "done": max(int(getattr(bar, "n", 0) or 0), 0),
+            "total": int(total) if isinstance(total, (int, float)) and total > 0 else 0,
+        }
+
+    def expect(self, name: str, size: int) -> None:
+        """预先登记文件名：体积未知的仓库也能先把总数算准。"""
+        with self._lock:
+            self._sizes[name] = int(size or 0)
+
+    def _current(self) -> Dict[str, Any]:
+        """返回下得最多的那个未完成文件（就是「当前文件」）。"""
+        bars = [b for b in self._bars.values() if b["name"]]
+        if not bars:
+            return {}
+        return max(bars, key=lambda b: b["done"])
 
     # --- 上报 -------------------------------------------------------
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
             done = self._closed_bytes + sum(self._active.values())
-            total = self.total_bytes
+            total = max(self.total_bytes, sum(self._sizes.values()))
             percent = None
             if total > 0:
                 percent = min(100.0, done / total * 100.0)
             elapsed = max(time.time() - self._started, 0.001)
+            cur = self._current()
             return {
                 "done": done,
                 "total": total,
@@ -140,6 +193,9 @@ class _Progress:
                 "files_done": self._files_done,
                 "files_total": max(self.files_total, self._files_done + len(self._active)),
                 "rate": done / elapsed,
+                "file": cur.get("name") or None,
+                "file_done": cur.get("done", 0),
+                "file_total": cur.get("total", 0),
             }
 
     def _maybe_emit(self, force: bool = False) -> None:
@@ -151,8 +207,6 @@ class _Progress:
         parts = [human_bytes(snap["done"])]
         if snap["total"]:
             parts[0] += " / " + human_bytes(snap["total"])
-        if snap["files_total"]:
-            parts.append(f"{snap['files_done']}/{snap['files_total']} 个文件")
         if snap["rate"] and snap["done"] < snap["total"]:
             parts.append(human_bytes(snap["rate"]) + "/s")
         protocol.progress(
@@ -163,6 +217,9 @@ class _Progress:
             total_bytes=snap["total"],
             files_done=snap["files_done"],
             files_total=snap["files_total"],
+            file=snap["file"],
+            file_bytes=min(snap["file_done"], snap["file_total"]) if snap["file_total"] else snap["file_done"],
+            file_total_bytes=snap["file_total"] or None,
         )
 
     def finish(self) -> None:
@@ -182,10 +239,13 @@ class _TrackedTqdm(object):
     """tqdm 子类工厂：把进度转发给 `_Progress`。"""
 
     @staticmethod
-    def build(tracker: _Progress):
+    def build(tracker: _Progress, file_name: str = ""):
         from tqdm.auto import tqdm as _tqdm
 
         class Tracker(_tqdm):  # type: ignore[misc, valid-type]
+            # 这个 bar 对应哪个仓库文件；`desc` 只能当兜底（会被截断/改写）
+            _tts_file = file_name
+
             def update(self, n=1):  # noqa: D102
                 super().update(n)
                 if not self.disable:
@@ -210,7 +270,7 @@ def snapshot(repo: str, cache_dir: str, options: Optional[Dict[str, Any]] = None
     if not repo:
         raise RuntimeError("模型缺少 repo 配置")
     try:
-        from huggingface_hub import snapshot_download
+        from huggingface_hub import hf_hub_download, snapshot_download
     except Exception as exc:  # pragma: no cover
         raise RuntimeError(
             "缺少 huggingface_hub，请先准备 python 环境（UI: 准备环境 / just env）: %s" % exc
@@ -235,6 +295,13 @@ def snapshot(repo: str, cache_dir: str, options: Optional[Dict[str, Any]] = None
         return cached
 
     plan = plan_files(repo, options)
+    if not plan:
+        # 拿不到文件清单（镜像不支持 /api/models）就交给 hub 自己排
+        protocol.progress("download", None, f"下载 {repo}（无进度上报）")
+        path = snapshot_download(**base_kwargs, max_workers=int(options.get("max_workers", 4)))
+        protocol.log(f"权重已下载到 {path}")
+        return path
+
     total_bytes = sum(size for _, size in plan)
     tracker = _Progress(total_bytes, len(plan))
     protocol.progress(
@@ -247,23 +314,32 @@ def snapshot(repo: str, cache_dir: str, options: Optional[Dict[str, Any]] = None
         files_total=len(plan),
     )
 
-    kwargs: Dict[str, Any] = {
-        **base_kwargs,
-        "max_workers": int(options.get("max_workers", 4)),
-    }
+    # 逐个文件下而不是直接 snapshot_download()：新版 huggingface_hub 的
+    # snapshot 会把每个文件的 tqdm 换成 _AggregatedTqdm（内部聚合条），
+    # 文件名就丢了，UI 只能显示「Downloading bytes」。自己走 hf_hub_download
+    # 就能把真文件名带进 bar，并天然继承 .incomplete 续传。
+    for name, size in plan:
+        tracker.expect(name, size)
+    for name, _size in plan:
+        try:
+            hf_hub_download(
+                repo_id=repo,
+                filename=name,
+                cache_dir=cache_dir or None,
+                revision=options.get("revision"),
+                tqdm_class=_TrackedTqdm.build(tracker, name),
+            )
+        except TypeError as exc:
+            # 老版本 huggingface_hub 不认 tqdm_class：退回无进度下载
+            protocol.log(f"当前 huggingface_hub 不支持进度回调（{exc}），改为无进度下载", "warn")
+            protocol.progress("download", None, f"下载 {repo}（无进度上报）")
+            path = snapshot_download(**base_kwargs, max_workers=int(options.get("max_workers", 4)))
+            tracker.finish()
+            protocol.log(f"权重已下载到 {path}")
+            return path
 
-    def _run(with_progress: bool) -> str:
-        extra = {"tqdm_class": _TrackedTqdm.build(tracker)} if with_progress else {}
-        return snapshot_download(**kwargs, **extra)
-
-    try:
-        path = _run(with_progress=True)
-    except TypeError as exc:
-        # 老版本 huggingface_hub 不认 tqdm_class：退回无进度下载，别让下载本身失败
-        protocol.log(f"当前 huggingface_hub 不支持进度回调（{exc}），改为无进度下载", "warn")
-        protocol.progress("download", None, f"下载 {repo}（无进度上报）")
-        path = _run(with_progress=False)
-
+    # 单个文件都下过一遍了，这里只让 hub 把快照目录拼出来（不再联网）
+    path = snapshot_download(**base_kwargs, local_files_only=True)
     tracker.finish()
     protocol.log(f"权重已下载到 {path}")
     return path

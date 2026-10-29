@@ -53,9 +53,10 @@ func (u *ui) logsPage() core.Node {
 		When: func() bool { return len(u.data().logs) > 0 },
 		Then: func(*core.Scope) core.Node {
 			return core.Scroll{
-				Style: core.Style{FlexGrow: 1},
+				TestID: "page-scroll",
+				Style:  core.Style{FlexGrow: 1, Width: core.Pct(100)},
 				Children: []core.Node{core.View{
-					Style:    core.Style{Padding: core.Edges{Right: 4, Bottom: 8}},
+					Style:    core.Style{Padding: core.Edges{Right: 4, Bottom: 8}, Width: core.Pct(100)},
 					Children: []core.Node{list},
 				}},
 			}

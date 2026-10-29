@@ -191,6 +191,32 @@ func (u *ui) chip(get func() string, tone colorFn) core.Node {
 	}
 }
 
+// tagChips 把模型的 tags 渲染成一行小标签；`non-commercial` 这类许可证标签
+// 用告警色，避免用户错过「不能商用」。
+func (u *ui) tagChips(get func() []string) core.Node {
+	return core.View{
+		Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6},
+		Children: []core.Node{
+			core.Each(get,
+				func(tag string) string { return tag },
+				func(_ *core.Scope, tag func() string, _ func() int) core.Node {
+					return u.chip(tag, func() core.Color {
+						if isLicenseTag(tag()) {
+							return u.pal().Warning
+						}
+						return u.pal().Accent
+					})
+				},
+			),
+		},
+	}
+}
+
+// isLicenseTag 判断是不是需要提醒的许可证类标签。
+func isLicenseTag(tag string) bool {
+	return tag == "non-commercial" || tag == "gpl" || tag == "cc-by-nc"
+}
+
 // elapsedSince 把「某状态是什么时候开始的」写成人话，装依赖阶段没有百分比，
 // 至少让用户看见时间在走。
 func elapsedSince(unixMilli uint64) string {
@@ -281,33 +307,61 @@ func (u *ui) weightsText(w WeightsStatus) string {
 	}
 }
 
-// bytesPair 是「1.2 GiB / 2.8 GiB · 42% · 12/24 文件」。
+// bytesPair 是「12/24 文件 · 1.2 GiB / 2.8 GiB · 42%」。
 func (u *ui) bytesPair(w WeightsStatus) string {
+	parts := make([]string, 0, 4)
+	if w.FilesTotal > 0 {
+		parts = append(parts, fmt.Sprintf("%d/%d 文件", w.FilesDone, w.FilesTotal))
+	}
 	out := fmtBytes(w.DownloadedBytes)
 	if w.TotalBytes > 0 {
 		out += " / " + fmtBytes(w.TotalBytes)
 	}
+	parts = append(parts, out)
 	if w.Percent != nil {
-		out += fmt.Sprintf(" · %.0f%%", *w.Percent)
+		parts = append(parts, fmt.Sprintf("%.0f%%", *w.Percent))
 	}
-	if w.FilesTotal > 0 {
-		out += fmt.Sprintf(" · %d/%d 文件", w.FilesDone, w.FilesTotal)
-	}
-	return out
+	return strings.Join(parts, " · ")
 }
 
-// navItem 是左栏的一颗导航。
-func (u *ui) navItem(id, label, hint string) core.Node {
+// currentFile 是「正在下 model-00001-of-00002.safetensors · 1.2 / 2.8 GiB · 42%」。
+func (u *ui) currentFile(w WeightsStatus) string {
+	if w.File == nil || *w.File == "" {
+		return ""
+	}
+	parts := []string{*w.File}
+	if w.FileTotalBytes > 0 {
+		parts = append(parts, fmtBytes(w.FileBytes)+" / "+fmtBytes(w.FileTotalBytes))
+	} else if w.FileBytes > 0 {
+		parts = append(parts, fmtBytes(w.FileBytes))
+	}
+	if w.FileTotalBytes > 0 {
+		parts = append(parts, fmt.Sprintf("%.0f%%", float64(w.FileBytes)/float64(w.FileTotalBytes)*100))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// navItem 是左栏的一颗导航：图标 + 名称 + 一行说明。
+func (u *ui) navItem(id, label, hint string, svg *core.SVG) core.Node {
 	active := func() bool { return u.page.Get() == id }
+	tint := func() core.Color {
+		if active() {
+			return u.pal().Accent
+		}
+		return u.pal().TextMuted
+	}
 	return base.Button{
+		TestID:   "nav-" + id,
 		Selected: active,
 		OnPress:  func(core.PressEvent) { u.page.Set(id) },
 		StyleFunc: func() core.Style {
 			p := u.pal()
 			s := core.Style{
-				Padding:      core.Symmetric(8, 10),
+				Direction:    core.Row,
+				AlignItems:   core.AlignCenter,
+				Gap:          10,
+				Padding:      core.Symmetric(7, 10),
 				CornerRadius: 8,
-				Gap:          2,
 				Hover:        &core.Style{Background: p.SurfaceHover},
 			}
 			if active() {
@@ -316,15 +370,16 @@ func (u *ui) navItem(id, label, hint string) core.Node {
 			return s
 		},
 		Children: []core.Node{
-			core.Text{ContentFunc: fixed(label), StyleFunc: func() core.Style {
-				c := u.pal().Text
-				if active() {
-					c = u.pal().Accent
-				}
-				return core.Style{FontSize: 14, Color: c, FontWeight: core.FontWeightMedium}
+			core.Icon{SVG: svg, StyleFunc: func() core.Style {
+				return core.Style{Width: core.Pt(16), Height: core.Pt(16), Color: tint()}
 			}},
-			core.Text{ContentFunc: fixed(hint), StyleFunc: func() core.Style {
-				return core.Style{FontSize: 11, Color: u.pal().TextMuted}
+			core.View{Style: core.Style{Gap: 1}, Children: []core.Node{
+				core.Text{ContentFunc: fixed(label), StyleFunc: func() core.Style {
+					return core.Style{FontSize: 14, Color: tint(), FontWeight: core.FontWeightMedium}
+				}},
+				core.Text{ContentFunc: fixed(hint), StyleFunc: func() core.Style {
+					return core.Style{FontSize: 11, Color: u.pal().TextMuted}
+				}},
 			}},
 		},
 	}
@@ -400,28 +455,58 @@ func (u *ui) pageHeader(title, subtitle string, actions ...core.Node) core.Node 
 	)
 }
 
-// notice 显示一行提示 / 错误。
-func (u *ui) notice() core.Node {
+// toastLifetime 是一条提示在右下角停多久。
+const toastLifetime = 8 * time.Second
+
+// toastText 返回当前要弹的提示（空 = 不弹）。
+func (u *ui) toastText() (string, colorFn) {
+	d := u.data()
+	if d.toastAt == 0 {
+		return "", nil
+	}
+	if time.Since(time.UnixMilli(int64(d.toastAt))) > toastLifetime {
+		return "", nil
+	}
+	if d.err != "" {
+		return d.err, func() core.Color { return u.pal().Danger }
+	}
+	if d.notice != "" {
+		return d.notice, func() core.Color { return u.pal().Success }
+	}
+	return "", nil
+}
+
+// toast 是右下角浮起来的提示：不再占据页面布局，错误与成功都走它。
+func (u *ui) toast() core.Node {
 	return core.Show{
-		When: func() bool { d := u.data(); return d.err != "" || d.notice != "" },
-		Then: func(cx *core.Scope) core.Node {
-			d := u.data()
-			text, tone := d.notice, func() core.Color { return u.pal().Success }
-			if d.err != "" {
-				text, tone = d.err, func() core.Color { return u.pal().Danger }
-			}
+		When: func() bool { text, _ := u.toastText(); return text != "" },
+		Then: func(*core.Scope) core.Node {
+			text, tone := u.toastText()
 			return core.View{
+				TestID: "toast",
 				StyleFunc: func() core.Style {
 					c := tone()
 					return core.Style{
-						Padding:      core.Symmetric(7, 11),
-						CornerRadius: 8,
+						Position:     core.Fixed,
+						Right:        core.Pt(22),
+						Bottom:       core.Pt(22),
+						Width:        core.Pt(380),
+						Padding:      core.Symmetric(10, 12),
+						Gap:          8,
+						CornerRadius: 10,
 						BorderWidth:  1,
-						BorderColor:  c.Faded(0.4),
-						Background:   c.Faded(0.1),
+						BorderColor:  c.Faded(0.45),
+						Background:   u.pal().Surface,
 					}
 				},
-				Children: []core.Node{u.text(fixed(text), 12, tone)},
+				Children: []core.Node{
+					core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
+						u.text(fixed(text), 12, tone),
+					}},
+					u.button(fixed("×"), buttonQuiet, nil, func() {
+						u.post(func() { u.st.clearToast() })
+					}, "toast-close"),
+				},
 			}
 		},
 	}

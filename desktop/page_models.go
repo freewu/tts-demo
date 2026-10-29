@@ -99,6 +99,7 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 		Children: []core.Node{
 			row(8, titles()...),
 			u.muted(func() string { return item().Description }, 12),
+			u.tagChips(func() []string { return item().Tags }),
 			u.kv("仓库", func() string {
 				m := item()
 				if m.Repo == "" {
@@ -127,6 +128,7 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 								}
 								return w.Percent
 							}(), "weights-bar-"+item().ID),
+							// 第一行：文件数 + 总体积 + 总百分比（或下载速度、装依赖提示）
 							u.muted(func() string {
 								if u.installing(item()) && w.State != "downloading" && w.State != "partial" {
 									msg := "正在装依赖…（第一次装 hf extras 会比较久）"
@@ -138,14 +140,30 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 									}
 									return msg
 								}
-								if w.Message != nil && *w.Message != "" {
-									return *w.Message
-								}
 								if w.State == "partial" {
-									return "下载没完成，点「继续下载」从断点接着下（已下载的不会重复下）。"
+									return "下载没完成，点「继续下载」从断点接着下（已下载的不会重复下）。· " + u.bytesPair(w)
 								}
-								return "正在下载权重…"
+								line := u.bytesPair(w)
+								if m := w.Message; m != nil && *m != "" {
+									line += " · " + *m
+								}
+								return line
 							}, 11),
+							// 第二行：当前文件名 + 它自己的体积与百分比
+							core.Show{
+								When: func() bool {
+									w := weights()
+									return w.State == "downloading" && u.currentFile(w) != ""
+								},
+								Then: func(*core.Scope) core.Node {
+									return core.View{
+										TestID: "weights-file-" + item().ID,
+										Children: []core.Node{u.text(func() string {
+											return u.currentFile(weights())
+										}, 11, func() core.Color { return u.pal().Accent })},
+									}
+								},
+							},
 						},
 					}
 				},

@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/oneo-me/nsgo/core"
+	"github.com/oneo-me/nsgo/icons/lucide"
 )
 
 // Root 是 NSGo 应用的入口组件。
@@ -26,7 +27,7 @@ func Root(cx *core.Scope) core.Node {
 				FontSize:   14,
 			}
 		},
-		Children: []core.Node{u.sidebar(), u.content()},
+		Children: []core.Node{u.sidebar(), u.content(), u.toast()},
 	}
 }
 
@@ -65,14 +66,14 @@ func (u *ui) sidebar() core.Node {
 					),
 				},
 			},
-			u.navItem("models", "模型", "下载 · 启用 · 禁用"),
-			u.navItem("synth", "合成", "试听与参数"),
-			u.navItem("history", "生成记录", "播放 · 删除 · 目录"),
-			u.navItem("python", "Python 环境", "解释器与 venv"),
-			u.navItem("settings", "设置", "权重与产物目录"),
-			u.navItem("logs", "日志", "进度与错误"),
+			u.navItem("synth", "合成", "试听与参数", lucide.AudioLines()),
+			u.navItem("models", "模型", "下载 · 启用 · 禁用", lucide.Boxes()),
+			u.navItem("history", "生成记录", "播放 · 删除 · 目录", lucide.Timeline()),
+			u.navItem("python", "Python 环境", "解释器与 venv", lucide.Terminal()),
+			u.navItem("logs", "日志", "进度与错误", lucide.ScrollText()),
 			core.View{Style: core.Style{FlexGrow: 1}},
 			u.divider(),
+			u.navItem("settings", "设置", "权重与产物目录", lucide.Settings()),
 			u.footer(),
 		},
 	}
@@ -120,7 +121,7 @@ func (u *ui) footer() core.Node {
 func (u *ui) content() core.Node {
 	return core.View{
 		StyleFunc: func() core.Style {
-			return core.Style{FlexGrow: 1, Padding: core.All(20), Gap: 14}
+			return core.Style{FlexGrow: 1, Height: core.Pct(100), Padding: core.All(20), Gap: 14}
 		},
 		Children: []core.Node{
 			core.Dynamic(func(*core.Scope) core.Node {
@@ -146,9 +147,10 @@ func (u *ui) content() core.Node {
 // scrollList 把一组卡片放进可滚动的列里。
 func scrollList(children []core.Node) core.Node {
 	return core.Scroll{
-		Style: core.Style{FlexGrow: 1},
+		TestID: "page-scroll",
+		Style:  core.Style{FlexGrow: 1, Width: core.Pct(100)},
 		Children: []core.Node{core.View{
-			Style:    core.Style{Gap: 12, Padding: core.Edges{Right: 4, Bottom: 8}},
+			Style:    core.Style{Gap: 12, Padding: core.Edges{Right: 4, Bottom: 8}, Width: core.Pct(100)},
 			Children: children,
 		}},
 	}
@@ -158,7 +160,7 @@ func scrollList(children []core.Node) core.Node {
 func (u *ui) pageRoot(title, subtitle string, actions []core.Node, body core.Node) core.Node {
 	head := u.pageHeader(title, subtitle, actions...)
 	return core.View{
-		Style:    core.Style{FlexGrow: 1, Gap: 14},
-		Children: []core.Node{head, u.notice(), body},
+		Style:    core.Style{FlexGrow: 1, Height: core.Pct(100), Gap: 14},
+		Children: []core.Node{head, body},
 	}
 }

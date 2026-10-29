@@ -21,6 +21,17 @@ hf = [
 ]
 edge = ["edge-tts>=6.1"]
 onnx = ["onnxruntime>=1.17", "numpy>=1.24", "soundfile>=0.12"]
+# Coqui 引擎（XTTS-v2 / YourTTS）：注意 coqui-tts 要求 python >=3.10、<3.15
+coqui = [
+    "coqui-tts>=0.25,<0.29",
+    "torch>=2.2",
+    "torchaudio>=2.2",
+    "transformers>=4.57",
+    "huggingface_hub>=0.36",
+    "librosa>=0.11",
+    "numpy>=1.26",
+    "soundfile>=0.12",
+]
 
 [tool.setuptools]
 packages = ["tts_worker", "tts_worker.engines"]

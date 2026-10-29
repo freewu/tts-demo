@@ -37,8 +37,8 @@ func TestRealBackendContract(t *testing.T) {
 	if err := cl.do(ctx, "GET", "/api/models", nil, &models, 20*time.Second); err != nil {
 		t.Fatalf("/api/models: %v", err)
 	}
-	if len(models.Models) != 3 {
-		t.Fatalf("模型数 = %d，期望 3", len(models.Models))
+	if len(models.Models) < 3 {
+		t.Fatalf("模型数 = %d，至少要有 breeze-tts-2 / edge-tts / mock", len(models.Models))
 	}
 	ids := map[string]bool{}
 	for _, m := range models.Models {
@@ -50,7 +50,7 @@ func TestRealBackendContract(t *testing.T) {
 			t.Errorf("%s 缺少 runtime.state", m.ID)
 		}
 	}
-	for _, want := range []string{"breeze-tts-2", "edge-tts", "mock"} {
+	for _, want := range []string{"breeze-tts-2", "edge-tts", "mock", "xtts-v2", "your-tts"} {
 		if !ids[want] {
 			t.Errorf("少了模型 %s", want)
 		}

@@ -30,7 +30,7 @@ func (u *ui) historyPage() core.Node {
 				return
 			}
 			if err := openPath(s.DirPair.OutDir); err != nil {
-				u.post(func() { u.st.err = err.Error() })
+				u.post(func() { u.st.fail(err.Error()) })
 			}
 		}, "history-open"),
 		u.button(fixed("刷新"), buttonQuiet, busy, u.refreshHistory, "history-refresh"),

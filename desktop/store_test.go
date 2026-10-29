@@ -62,6 +62,7 @@ func newFixture(t *testing.T) *fixture {
 			"state": "downloading", "downloaded_bytes": 1073741824,
 			"total_bytes": 2147483648, "files_done": 3, "files_total": 6,
 			"percent": 50.0, "message": "正在下载 model.safetensors",
+			"file": "model-00001-of-00002.safetensors", "file_bytes": 536870912, "file_total_bytes": 1073741824,
 		}
 		if f.breezeIsReady() {
 			breezeWeights = map[string]any{"state": "ready", "downloaded_bytes": 2147483648, "total_bytes": 2147483648, "percent": 100.0}
@@ -113,6 +114,19 @@ func newFixture(t *testing.T) *fixture {
 					"extras":         []string{"torch"},
 					"weights":        breezeWeights,
 					"weights_cached": f.breezeIsReady(),
+				},
+				map[string]any{
+					"id": "your-tts", "name": "YourTTS", "engine": "coqui",
+					"description": "多说话人零样本克隆，权重非商用（CC BY-NC-ND 4.0）。",
+					"languages":   []string{"en", "fr"}, "sample_rate": 16000,
+					"voices":  []any{map[string]any{"id": "default", "name": "默认（需要参考音频）"}},
+					"repo":    "",
+					"runtime": map[string]any{"state": "idle", "updated_at": 0, "voices": []string{}},
+					"active":  false, "installed": false, "weights_cached": true,
+					"extras":    []string{"coqui"},
+					"tags":      []string{"coqui", "zero-shot", "non-commercial"},
+					"size_hint": "约 1.5 GiB（coqui 官方 release zip）",
+					"weights":   map[string]any{"state": "ready", "downloaded_bytes": 0, "total_bytes": 0, "message": "无需下载权重"},
 				},
 			},
 			"env":    map[string]any{"ready": true, "tool": "uv", "python_version": "3.12.3", "modules": []string{"soundfile"}},
@@ -272,8 +286,11 @@ func TestWeightsGate(t *testing.T) {
 	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
 	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
 
-	app.Find("text:下载中 · 1.0 GiB / 2.0 GiB · 50% · 3/6 文件")
+	// 第一行按「文件数 → 总体积 → 总百分比」，
+	app.Find(`text:/^3.6 文件 · 1.0 GiB /`)
 	app.Find("text:正在下载 model.safetensors")
+	// 第二行是当前这个文件自己的大小与百分比
+	app.Find("text:model-00001-of-00002.safetensors · 512 MiB / 1.0 GiB · 50%")
 	// 下载中不能重复点下载
 	download := app.Find("id:download-breeze-tts-2")
 	app.Find("text:下载中… 50%")

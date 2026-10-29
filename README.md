@@ -127,17 +127,21 @@ just check           # fmt + clippy + Rust/前端/桌面壳测试
 
 ## 模型
 
-`config/models.toml` 是唯一事实来源，内置三条：
+`config/models.toml` 是唯一事实来源，内置五条：
 
 | id | 引擎 | 说明 |
 | --- | --- | --- |
 | `breeze-tts-2` | `hf-transformers` | `BreezeBlue/Breeze-TTS-2`，需要 `hf` extras（transformers + torch） |
+| `xtts-v2` | `coqui` | `coqui/XTTS-v2`，零样本声音克隆 + 17 种语言，需要 `coqui` extras |
+| `your-tts` | `coqui` | Coqui YourTTS，权重走 coqui 官方 GitHub release（无 HF 仓库），**非商用** |
 | `edge-tts` | `edge` | 微软 Edge 在线语音，零权重、需要联网 |
 | `mock` | `mock` | 纯 Python 正弦/共振峰，离线自测全链路 |
 
 依赖按 extras 分组安装（`uv pip install -e .[<extra>]`），所以 `just env-model edge-tts`
 只装 `edge-tts`（几 MB、十来秒），而 `just env-model breeze-tts-2` 会拉 `hf` 那组
-（torch + transformers，Windows 上默认还是 CUDA 版，2~3 GB）。
+（torch + transformers，Windows 上默认还是 CUDA 版，2~3 GB）。`xtts-v2` / `your-tts` 走 `coqui`
+那组（`coqui-tts` + torch + torchaudio + librosa），跟 `hf` 组有重叠；注意 `coqui-tts` 要求
+**Python ≥ 3.10、< 3.15**，解释器太老时先到「Python 环境」页换一个。
 
 > **国内网络**：安装走 `uv`/`pip` 自己的配置，应用不额外插手，所以标准环境变量直接生效：
 > `set UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple`（或 `PIP_INDEX_URL=...`）
@@ -174,11 +178,37 @@ local_dir = "/path/to/weights"
 > `HF_ENDPOINT` 同时用于元数据探测、快照下载和 HF 缓存路径（`runtime/cache/hf`）。
 > 探测失败不会阻塞 UI，模型卡片上会显示原因。
 
+### 关于 Coqui（XTTS v2 / YourTTS）
+
+这两个模型不能用 `hf-transformers` 引擎——它们的权重是 coqui 自己的格式（`model.pth` +
+`config.json` + `speakers_xtts.pth`），得交给 `TTS` 包加载，所以单开一个 `coqui` 引擎：
+
+- `xtts-v2` 有 HF 仓库（`coqui/XTTS-v2`），下载走本项目的快照逻辑（可续传、可上报进度），
+  下完再用 `TTS(model_path=..., config_path=..., speakers_file_path=...)` 加载。
+- `your-tts` **没有 HF 仓库**，`repo` 留空：权重由 `coqui-tts` 自己从官方 GitHub release 下载
+  （`tts_models--multilingual--multi-dataset--your_tts.zip`，约 1.5 GiB，首次加载会等一会儿）。
+  它的许可证是 **CC BY-NC-ND 4.0（不能商用）**，`tags` 里标了 `non-commercial`。
+- 音色（`voice`）：给一个 **wav 路径**就是零样本克隆（`speaker_wav`），给内置说话人名就是选
+  `speaker`；都不给就用 `options.speaker_wav`，再没有就退到第一个内置说话人。
+  `your-tts` 没有内置说话人，必须提供参考音频，否则报错提示。
+- 语言：`option.language` 优先，其次看文本里有没有 CJK（→ `zh-cn`），再退 `en`。
+- `coqui-tts` 的 wheel 要求 **Python ≥ 3.10、< 3.15**；`torch` / `torchaudio` / `librosa`
+  会和 `hf` 组共用，两个都装不会重复下载。
+
 ### 权重下载与启用门槛
 
 「下载」= 装 python 依赖 + 下载权重（桌面/Web 上不再有单独的「准备」按钮），下载过程有进度：worker 逐文件上报
-`bytes / total_bytes / files_done / files_total`，Rust 侧聚合成 `/api/models` 里每个模型的
-`weights` 字段，三端（Web / NSGo 桌面壳 / CLI）都能看到进度条或百分比。
+`bytes / total_bytes / files_done / files_total / file / file_bytes / file_total_bytes`，
+Rust 侧聚合成 `/api/models` 里每个模型的 `weights` 字段，三端（Web / NSGo 桌面壳 / CLI）都能看到。
+
+下载卡片的进度区是**两行**：
+
+1. `3/12 文件 · 1.2 GiB / 2.8 GiB · 42%`
+2. `model-00001-of-00002.safetensors · 512 MiB / 1.0 GiB · 50%`（当前文件自己的进度，`downloading` 时才出现）
+
+文件名是 worker 自己抓的：新版 `huggingface_hub` 的 `snapshot_download()` 会把每个文件的 tqdm
+换成内部聚合条（`desc` 只剩 "Downloading bytes"），文件名就丢了；所以 `hub_utils.snapshot()`
+改成逐个文件走 `hf_hub_download()`，把真文件名挂到进度条上——`.incomplete` 续传照旧。
 
 **权重没下完不能激活**。激活只做「加载」，不再偷偷触发下载：
 
@@ -362,6 +392,7 @@ Windows / 原生 Linux / macOS 直接透传系统 `go`（`TTS_GO` 可覆盖）�
 
 | 命令 | 覆盖 |
 | --- | --- |
+| `just py-test` | python worker 单测（下载进度聚合 / 当前文件名 / 音频往返） |
 | `go test ./...` | 假后端 + 真实交互（列表 / 权重门禁 / 启用 / 合成进度 / 设置 / 生成记录 / 解释器页） |
 | `TTS_API_PROBE=http://127.0.0.1:8848 go test -run TestReal ./...` | 真实后端契约 + 真实数据渲染 |
 | `TTS_SPAWN_PROBE=1 go test -run TestSpawnRealBackend ./...` | 连不上时自动拉起 `tts-server` 的进程管理 |
@@ -372,7 +403,12 @@ Windows / 原生 Linux / macOS 直接透传系统 `go`（`TTS_GO` 可覆盖）�
 - `hf` extras 会拉起 `torch`，首次安装体积较大（建议先 `just env-model mock` 验证链路）。
 - 中文表格在等宽终端里可能对不齐（CJK 宽度问题），不影响功能。
 - 主动取消下载还没有实现：中途关掉应用，下次「继续下载」会从 `.incomplete` 断点续传。
+- 单文件下载是一路串行的（为了把文件名/单文件进度报准）；大仓库的多文件并行暂未使用。
+- `YourTTS` 的权重是 CC BY-NC-ND 4.0，请勿商用。
 - 桌面壳需要 Go 1.25+；首次 `just desktop` 会下载 NSGo 依赖（`purego` 等，几 MB）。
 - 桌面壳的试听走系统播放器（Windows `Media.SoundPlayer`，只支持 wav，正好是 worker 的输出格式）。
 - 托盘只有 Windows 实现了（自己调 `Shell_NotifyIcon`，NSGo 没有托盘 API）；macOS / Linux 上关窗口就等于退出。
 - 单实例用的是一个本地端口标记（不是锁文件）：被任务管理器强杀后端口立刻释放，不会留假锁。
+- 在 WSL 里用 `VAR=x ./tts-server.exe` 启动 Windows 版可执行文件时，`VAR` **不会**传进 Windows 进程
+  （WSL 不转发环境变量），所以 `UV_DEFAULT_INDEX` / `HF_ENDPOINT` 这类变量得在 Windows 侧
+  `set` 之后启动，或者用 `cmd.exe /c "set VAR=x && ..."`。

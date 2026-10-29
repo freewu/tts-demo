@@ -69,14 +69,18 @@ type ProgressState struct {
 
 // WeightsStatus 是权重下载状态（决定能不能激活）。
 type WeightsStatus struct {
-	State           string   `json:"state"` // missing | partial | downloading | ready
-	DownloadedBytes uint64   `json:"downloaded_bytes"`
-	TotalBytes      uint64   `json:"total_bytes"`
-	FilesDone       uint32   `json:"files_done"`
-	FilesTotal      uint32   `json:"files_total"`
-	Percent         *float64 `json:"percent"`
-	Message         *string  `json:"message"`
-	UpdatedAt       uint64   `json:"updated_at"`
+	State           string `json:"state"` // missing | partial | downloading | ready
+	DownloadedBytes uint64 `json:"downloaded_bytes"`
+	TotalBytes      uint64 `json:"total_bytes"`
+	FilesDone       uint32 `json:"files_done"`
+	FilesTotal      uint32 `json:"files_total"`
+	// File 是当前正在下的文件，以及它自己的进度。
+	File           *string  `json:"file"`
+	FileBytes      uint64   `json:"file_bytes"`
+	FileTotalBytes uint64   `json:"file_total_bytes"`
+	Percent        *float64 `json:"percent"`
+	Message        *string  `json:"message"`
+	UpdatedAt      uint64   `json:"updated_at"`
 }
 
 // Ready 表示权重已下完，可以激活。

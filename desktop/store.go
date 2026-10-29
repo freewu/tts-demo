@@ -39,6 +39,23 @@ type store struct {
 	busySince uint64
 	notice    string
 	err       string
+	// toastAt 是最近一条提示的时间：右下角的弹窗到点自己消失。
+	toastAt uint64
+}
+
+// say 弹一条成功/信息类提示。
+func (s *store) say(msg string) {
+	s.notice, s.err, s.toastAt = msg, "", nowMilli()
+}
+
+// fail 弹一条错误提示。
+func (s *store) fail(msg string) {
+	s.err, s.notice, s.toastAt = msg, "", nowMilli()
+}
+
+// clearToast 收起当前的提示。
+func (s *store) clearToast() {
+	s.err, s.notice, s.toastAt = "", "", 0
 }
 
 // ui 把信号、数据和动作绑在一起。
@@ -57,6 +74,8 @@ type ui struct {
 	modelsDir *core.Signal[string]
 	outDir    *core.Signal[string]
 	ver       *core.Signal[string]
+	// pickOpen 是合成页模型下拉的就地展开状态。
+	pickOpen *core.Signal[bool]
 
 	refreshing atomic.Bool
 }
@@ -77,6 +96,7 @@ func newUI(cx *core.Scope) *ui {
 		modelsDir: core.NewSignal(cx, ""),
 		outDir:    core.NewSignal(cx, ""),
 		ver:       core.NewSignal(cx, ""),
+		pickOpen:  core.NewSignal(cx, false),
 	}
 	cx.Cleanup(stopServer)
 	return u
@@ -251,7 +271,7 @@ func (u *ui) refreshPython(refresh bool) {
 		err := u.cl.do(ctx, http.MethodGet, path, nil, &res, 55*time.Second)
 		u.post(func() {
 			if err != nil {
-				u.st.err = err.Error()
+				u.st.fail(err.Error())
 				return
 			}
 			report := res.Report
@@ -264,8 +284,7 @@ func (u *ui) refreshPython(refresh bool) {
 // fetchVersions 查询可下载的 CPython 版本。
 func (u *ui) fetchVersions() {
 	u.post(func() {
-		u.st.notice = "正在查询可下载版本…"
-		u.st.err = ""
+		u.st.say("正在查询可下载版本…")
 	})
 	go func() {
 		ctx, cancel := context.WithTimeout(u.ctx, 60*time.Second)
@@ -279,12 +298,12 @@ func (u *ui) fetchVersions() {
 		u.post(func() {
 			switch {
 			case err != nil:
-				u.st.err = err.Error()
+				u.st.fail(err.Error())
 			case !res.OK:
-				u.st.err = res.Error
+				u.st.fail(res.Error)
 			default:
 				u.st.versions = res.Versions
-				u.st.notice = fmt.Sprintf("共 %d 个版本可下载", len(res.Versions))
+				u.st.say(fmt.Sprintf("共 %d 个版本可下载", len(res.Versions)))
 			}
 		})
 	}()
@@ -297,8 +316,7 @@ func (u *ui) action(busy string, fn func(ctx context.Context) (string, error)) {
 	u.post(func() {
 		u.st.busy = busy
 		u.st.busySince = nowMilli()
-		u.st.err = ""
-		u.st.notice = ""
+		u.st.clearToast()
 	})
 	go func() {
 		ctx, cancel := context.WithTimeout(u.ctx, 30*time.Minute)
@@ -308,11 +326,11 @@ func (u *ui) action(busy string, fn func(ctx context.Context) (string, error)) {
 			u.st.busy = ""
 			u.st.busySince = 0
 			if err != nil {
-				u.st.err = err.Error()
+				u.st.fail(err.Error())
 				return
 			}
 			if msg != "" {
-				u.st.notice = msg
+				u.st.say(msg)
 			}
 		})
 		u.refresh()
@@ -345,7 +363,7 @@ func (u *ui) refreshSettings() {
 		err := u.cl.do(ctx, http.MethodGet, "/api/settings", nil, &res, 12*time.Second)
 		u.post(func() {
 			if err != nil {
-				u.st.err = err.Error()
+				u.st.fail(err.Error())
 				return
 			}
 			u.st.settings = &res
@@ -395,7 +413,7 @@ func (u *ui) refreshHistory() {
 		err := u.cl.do(ctx, http.MethodGet, "/api/history?limit=100", nil, &res, 12*time.Second)
 		u.post(func() {
 			if err != nil {
-				u.st.err = err.Error()
+				u.st.fail(err.Error())
 				return
 			}
 			u.st.history = res.Items
@@ -418,10 +436,10 @@ func (u *ui) playEntry(entry HistoryEntry) {
 		err := playAudio(path)
 		u.post(func() {
 			if err != nil {
-				u.st.err = "播放失败: " + err.Error()
+				u.st.fail("播放失败: " + err.Error())
 				return
 			}
-			u.st.notice = "正在播放 " + entry.File
+			u.st.say("正在播放 " + entry.File)
 		})
 	}()
 }
@@ -453,13 +471,13 @@ func (u *ui) deactivateModel(id string) {
 func (u *ui) synthesize() {
 	id, text, voice, speed := u.model.Get(), u.draft.Get(), u.voice.Get(), u.speed.Get()
 	if text == "" {
-		u.post(func() { u.st.err = "先输入要合成的文本" })
+		u.post(func() { u.st.fail("先输入要合成的文本") })
 		return
 	}
 	// 权重没下完就别发请求了，直接告诉用户去哪儿点
 	if m, ok := u.modelByID(id); ok && !m.Weights.Ready() {
 		u.post(func() {
-			u.st.err = m.Name + " 还没就绪（权重没下完），先去「模型」页点「下载」"
+			u.st.fail(m.Name + " 还没就绪（权重没下完），先去「模型」页点「下载」")
 		})
 		return
 	}
@@ -487,9 +505,9 @@ func (u *ui) play() {
 		err := playAudio(path)
 		u.post(func() {
 			if err != nil {
-				u.st.err = "播放失败: " + err.Error()
+				u.st.fail("播放失败: " + err.Error())
 			} else {
-				u.st.notice = "正在播放 " + path
+				u.st.say("正在播放 " + path)
 			}
 		})
 	}()
@@ -509,7 +527,7 @@ func (u *ui) selectPython(path string) {
 
 func (u *ui) installPython(version string) {
 	if version == "" {
-		u.post(func() { u.st.err = "先填一个版本号，例如 3.12" })
+		u.post(func() { u.st.fail("先填一个版本号，例如 3.12") })
 		return
 	}
 	u.action("下载 python "+version, func(ctx context.Context) (string, error) {

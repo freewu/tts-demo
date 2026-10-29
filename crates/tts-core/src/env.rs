@@ -26,6 +26,7 @@ const MODULE_PROBES: &[(&str, &str)] = &[
     ("numpy", "hf"),
     ("edge_tts", "edge"),
     ("onnxruntime", "onnx"),
+    ("TTS", "coqui"),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

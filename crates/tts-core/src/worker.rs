@@ -241,17 +241,7 @@ impl Worker {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let num = |key: &str| value.get(key).and_then(|v| v.as_u64());
-                let bytes = if num("bytes").is_some() || num("total_bytes").is_some() {
-                    Some(crate::events::ProgressBytes {
-                        done: num("bytes").unwrap_or(0),
-                        total: num("total_bytes").unwrap_or(0),
-                        files_done: num("files_done").unwrap_or(0) as u32,
-                        files_total: num("files_total").unwrap_or(0) as u32,
-                    })
-                } else {
-                    None
-                };
+                let bytes = parse_progress_bytes(&value);
                 self.events
                     .progress_bytes(&self.source(), &stage, percent, message, bytes);
             }
@@ -381,5 +371,75 @@ impl Worker {
         let mut st = self.state.lock().unwrap();
         st.running = false;
         st.ready = false;
+    }
+}
+
+/// 把 worker 的 `progress` 事件里的 `bytes*` 字段解析成结构化进度。
+///
+/// Python 侧一次上报齐全（总字节 / 文件数 / 当前文件名 / 单文件字节），
+/// 这里只做透传，避免 Rust / Go 各算一遍。
+fn parse_progress_bytes(value: &Value) -> Option<crate::events::ProgressBytes> {
+    let num = |key: &str| value.get(key).and_then(|v| v.as_u64());
+    if num("bytes").is_none() && num("total_bytes").is_none() {
+        return None;
+    }
+    let file = value
+        .get("file")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some(crate::events::ProgressBytes {
+        done: num("bytes").unwrap_or(0),
+        total: num("total_bytes").unwrap_or(0),
+        files_done: num("files_done").unwrap_or(0) as u32,
+        files_total: num("files_total").unwrap_or(0) as u32,
+        file,
+        file_done: num("file_bytes").unwrap_or(0),
+        file_total: num("file_total_bytes").unwrap_or(0),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_bytes_carry_current_file() {
+        let value = json!({
+            "type": "progress",
+            "stage": "download",
+            "percent": 42.0,
+            "message": "3.6 GiB / 7.5 GiB",
+            "bytes": 3_865_470_566u64,
+            "total_bytes": 8_053_063_680u64,
+            "files_done": 3,
+            "files_total": 12,
+            "file": "model-00001-of-00002.safetensors",
+            "file_bytes": 536_870_912u64,
+            "file_total_bytes": 1_073_741_824u64
+        });
+        let got = parse_progress_bytes(&value).expect("应解析出结构化进度");
+        assert_eq!(got.files_done, 3);
+        assert_eq!(got.files_total, 12);
+        assert_eq!(
+            got.file.as_deref(),
+            Some("model-00001-of-00002.safetensors")
+        );
+        assert_eq!(got.file_done, 536_870_912);
+        assert_eq!(got.file_total, 1_073_741_824);
+    }
+
+    #[test]
+    fn empty_file_name_becomes_none() {
+        let value = json!({"bytes": 1, "total_bytes": 2, "file": ""});
+        let got = parse_progress_bytes(&value).expect("空文件名也要保留总进度");
+        assert!(got.file.is_none());
+        assert_eq!(got.file_done, 0);
+    }
+
+    #[test]
+    fn progress_without_bytes_is_none() {
+        let value = json!({"type": "progress", "percent": 10.0});
+        assert!(parse_progress_bytes(&value).is_none());
     }
 }

@@ -61,6 +61,13 @@ pub struct WeightsStatus {
     pub total_bytes: u64,
     pub files_done: u32,
     pub files_total: u32,
+    /// 当前正在下的文件，以及它自己的进度（“3/12 · model-00001 · 42%”）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub file_bytes: u64,
+    #[serde(default)]
+    pub file_total_bytes: u64,
     #[serde(default)]
     pub percent: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -589,6 +596,7 @@ impl Core {
                 percent: Some(100.0),
                 message: Some(format!("使用本地权重目录 {dir}")),
                 updated_at: now_ms(),
+                ..Default::default()
             };
         }
         if let Some(marker) = self.marker(spec) {
@@ -603,10 +611,11 @@ impl Core {
                 percent: Some(100.0),
                 message: Some("权重已就绪".into()),
                 updated_at: marker.at,
+                ..Default::default()
             };
         }
 
-        let live_bytes = live.and_then(|p| p.bytes);
+        let live_bytes = live.and_then(|p| p.bytes.as_ref());
         let downloaded = disk_bytes.max(live_bytes.map(|b| b.done).unwrap_or(0));
         // 体积优先信实时进度，其次信 Hub 元数据；都没有就显示“体积未知”
         let total = live_bytes
@@ -629,6 +638,9 @@ impl Core {
                 .unwrap_or(0)
                 .max(disk_files),
             files_total: live_bytes.map(|b| b.files_total).unwrap_or(0),
+            file: live_bytes.and_then(|b| b.file.clone()),
+            file_bytes: live_bytes.map(|b| b.file_done).unwrap_or(0),
+            file_total_bytes: live_bytes.map(|b| b.file_total).unwrap_or(0),
             percent: (total > 0).then(|| (downloaded as f64 / total as f64 * 100.0).min(100.0)),
             message: live.and_then(|p| p.message.clone()),
             updated_at: now_ms(),
@@ -1290,6 +1302,7 @@ mod tests {
                 total: 100,
                 files_done: 1,
                 files_total: 2,
+                ..Default::default()
             }),
         );
 

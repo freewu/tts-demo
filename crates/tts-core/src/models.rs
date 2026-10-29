@@ -24,7 +24,7 @@ pub struct Voice {
 pub struct ModelSpec {
     pub id: String,
     pub name: String,
-    /// worker 侧引擎实现：`mock` | `edge` | `hf-transformers`
+    /// worker 侧引擎实现：`mock` | `edge` | `hf-transformers` | `coqui`
     pub engine: String,
     #[serde(default)]
     pub repo: String,
@@ -182,6 +182,39 @@ mod tests {
         assert_eq!(
             breeze.repo_cache_dir().as_deref(),
             Some("models--BreezeBlue--Breeze-TTS-2")
+        );
+    }
+
+    #[test]
+    fn coqui_models_are_registered() {
+        let file = parse(DEFAULT_CATALOG);
+        let xtts = file
+            .models
+            .iter()
+            .find(|m| m.id == "xtts-v2")
+            .expect("xtts-v2 存在");
+        // coqui 的权重是 model.pth，不能交给 hf-transformers 引擎
+        assert_eq!(xtts.engine, "coqui");
+        assert_eq!(xtts.repo, "coqui/XTTS-v2");
+        assert!(xtts.extras.iter().any(|e| e == "coqui"));
+        assert_eq!(xtts.sample_rate, 24000);
+        assert_eq!(
+            xtts.repo_cache_dir().as_deref(),
+            Some("models--coqui--XTTS-v2")
+        );
+
+        // YourTTS 没有 HF 仓库，权重走 coqui 官方 release，由引擎自己下
+        let your = file
+            .models
+            .iter()
+            .find(|m| m.id == "your-tts")
+            .expect("your-tts 存在");
+        assert_eq!(your.engine, "coqui");
+        assert!(your.repo.is_empty(), "YourTTS 不该配 HF repo");
+        assert!(your.extras.iter().any(|e| e == "coqui"));
+        assert!(
+            your.tags.iter().any(|t| t == "non-commercial"),
+            "YourTTS 是 CC BY-NC-ND，要在标签里标出来"
         );
     }
 

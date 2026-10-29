@@ -63,6 +63,46 @@ name = "Aria（女声 / 英文）"
 language = "en"
 
 [[models]]
+id = "xtts-v2"
+name = "XTTS v2"
+engine = "coqui"
+repo = "coqui/XTTS-v2"
+description = "Coqui XTTS v2：零样本声音克隆 + 多语言合成，给一段参考音频就能换成任何音色；内置说话人可直接选。官方分发用 coqui 格式（model.pth），不是 transformers 模型。"
+languages = ["zh", "en", "ja", "ko", "fr", "de", "es", "it", "pt", "pl", "tr", "ru", "nl", "cs", "ar", "hu", "hi"]
+sample_rate = 24000
+extras = ["coqui"]
+requires_gpu = false
+size_hint = "约 1.9 GiB（model.pth 1.87 GB + dvae 210 MB + 说话人表）"
+featured = true
+probe = true
+tags = ["hub", "coqui", "zero-shot", "clone"]
+
+[[models.voices]]
+id = "default"
+name = "默认（第一个内置说话人）"
+language = "zh"
+
+[[models]]
+id = "your-tts"
+name = "YourTTS"
+engine = "coqui"
+repo = ""
+description = "Coqui YourTTS：多说话人零样本克隆（论文模型）。权重不在 HuggingFace，由 coqui-tts 从官方 GitHub release 下载；必须提供参考音频（options.speaker_wav）。注意：权重是 CC BY-NC-ND 4.0，不能商用。"
+languages = ["en", "fr", "de", "es", "pt"]
+sample_rate = 16000
+extras = ["coqui"]
+requires_gpu = false
+size_hint = "约 1.5 GiB（coqui 官方 release zip）"
+featured = false
+probe = false
+tags = ["coqui", "zero-shot", "clone", "non-commercial"]
+
+[[models.voices]]
+id = "default"
+name = "默认（需要 options.speaker_wav 参考音频）"
+language = "en"
+
+[[models]]
 id = "mock"
 name = "Mock 合成器"
 engine = "mock"

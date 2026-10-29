@@ -40,7 +40,7 @@ pub enum Event {
 }
 
 /// 下载/加载进度的结构化细节。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgressBytes {
     #[serde(default)]
     pub done: u64,
@@ -50,6 +50,14 @@ pub struct ProgressBytes {
     pub files_done: u32,
     #[serde(default)]
     pub files_total: u32,
+    /// 当前正在下的文件名（worker 挂在 tqdm 子类上的真文件名）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// 当前这个文件已经下了多少字节 / 一共多少字节。
+    #[serde(default)]
+    pub file_done: u64,
+    #[serde(default)]
+    pub file_total: u64,
 }
 
 fn now_ms() -> u64 {

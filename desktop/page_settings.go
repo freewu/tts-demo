@@ -67,7 +67,7 @@ func (u *ui) dirCard(f dirField) core.Node {
 			core.View{Style: core.Style{FlexGrow: 1}},
 			u.button(fixed("打开目录"), buttonQuiet, func() bool { return u.data().settings == nil }, func() {
 				if err := openPath(effective()); err != nil {
-					u.post(func() { u.st.err = err.Error() })
+					u.post(func() { u.st.fail(err.Error()) })
 				}
 			}, "open-"+f.editID),
 		),

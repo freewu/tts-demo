@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/oneo-me/nsgo/base"
 	"github.com/oneo-me/nsgo/core"
@@ -37,7 +38,10 @@ func (u *ui) modelByIDIn(list []ModelInfo, id string) (ModelInfo, bool) {
 	return ModelInfo{}, false
 }
 
-// modelPicker 是一个下拉：只列「已启用」的模型，选中的立刻生效。
+// modelPicker 是一个就地展开的下拉框：只列「已启用」的模型，选中的立刻生效。
+//
+// 不用 base.Menu 的弹出层：菜单的弹出是设备浮层，窗口小/滚动容器里
+// 很容易被裁剪或点不开；就地展开在任何尺寸下都能看到全部选项。
 func (u *ui) modelPicker() core.Node {
 	current := func() ModelInfo {
 		if m, ok := u.modelByIDIn(u.enabledModels(), u.model.Get()); ok {
@@ -53,7 +57,83 @@ func (u *ui) modelPicker() core.Node {
 		if m.ID == "" {
 			return "还没有启用的模型"
 		}
-		return m.Name + "  ▾"
+		arrow := "▾"
+		if u.pickOpen.Get() {
+			arrow = "▴"
+		}
+		return m.Name + "  " + arrow
+	}
+
+	options := core.Show{
+		When: func() bool { return u.pickOpen.Get() && len(u.enabledModels()) > 0 },
+		Then: func(*core.Scope) core.Node {
+			rows := make([]core.Node, 0, len(u.enabledModels()))
+			for _, m := range u.enabledModels() {
+				id, name, repo := m.ID, m.Name, m.Repo
+				voices := len(m.Runtime.Voices)
+				if voices == 0 {
+					voices = len(m.Voices)
+				}
+				selected := func() bool { return u.model.Get() == id }
+				rows = append(rows, base.Button{
+					TestID:   "pick-" + id,
+					Selected: selected,
+					OnPress: func(core.PressEvent) {
+						u.pickVoiceFor(id)
+						u.pickOpen.Set(false)
+					},
+					StyleFunc: func() core.Style {
+						p := u.pal()
+						s := core.Style{
+							Direction:    core.Row,
+							AlignItems:   core.AlignCenter,
+							Gap:          10,
+							Padding:      core.Symmetric(7, 10),
+							CornerRadius: 8,
+							Hover:        &core.Style{Background: p.SurfaceHover},
+						}
+						if selected() {
+							s.Background = p.Accent.Faded(0.16)
+						}
+						return s
+					},
+					Children: []core.Node{
+						core.View{Style: core.Style{FlexGrow: 1, Gap: 2}, Children: []core.Node{
+							core.Text{ContentFunc: fixed(name), StyleFunc: func() core.Style {
+								c := u.pal().Text
+								if selected() {
+									c = u.pal().Accent
+								}
+								return core.Style{FontSize: 13, Color: c, FontWeight: core.FontWeightMedium}
+							}},
+							core.Text{ContentFunc: fixed(mutedLine(repo, voices)), StyleFunc: func() core.Style {
+								return core.Style{FontSize: 11, Color: u.pal().TextMuted}
+							}},
+						}},
+						core.Show{
+							When: selected,
+							Then: func(*core.Scope) core.Node {
+								return u.chip(fixed("使用中"), func() core.Color { return u.pal().Accent })
+							},
+						},
+					},
+				})
+			}
+			return core.View{
+				StyleFunc: func() core.Style {
+					p := u.pal()
+					return core.Style{
+						Gap:          2,
+						Padding:      core.All(6),
+						CornerRadius: 9,
+						BorderWidth:  1,
+						BorderColor:  p.Border,
+						Background:   p.Background,
+					}
+				},
+				Children: rows,
+			}
+		},
 	}
 
 	return u.card(14,
@@ -64,48 +144,14 @@ func (u *ui) modelPicker() core.Node {
 		core.Show{
 			When: func() bool { return len(u.enabledModels()) > 0 },
 			Then: func(*core.Scope) core.Node {
-				items := make([]core.Node, 0, len(u.enabledModels()))
-				for _, m := range u.enabledModels() {
-					id, name := m.ID, m.Name
-					selected := func() bool { return u.model.Get() == id }
-					items = append(items, base.MenuItem{
-						TestID: "pick-" + id,
-						Label:  name,
-						OnSelect: func() {
-							u.pickVoiceFor(id)
-						},
-						StyleFunc: func() core.Style {
-							p := u.pal()
-							s := core.Style{
-								Padding:      core.Symmetric(7, 12),
-								CornerRadius: 8,
-								Hover:        &core.Style{Background: p.SurfaceHover},
-							}
-							if selected() {
-								s.Background = p.Accent.Faded(0.16)
-							}
-							return s
-						},
-						Children: []core.Node{core.Text{
-							ContentFunc: fixed(name),
-							StyleFunc: func() core.Style {
-								c := u.pal().Text
-								if selected() {
-									c = u.pal().Accent
-								}
-								return core.Style{FontSize: 13, Color: c}
-							},
-						}},
-					})
-				}
-				return base.Menu{
-					TestID:    "synth-model",
-					Placement: core.PlaceBottom,
-					// 触发器就是整块「下拉框」本身：Menu 的包装层负责响应点击，
-					// 里面再嵌一个按钮会把点击吞掉（点不开）。
+				return base.Button{
+					TestID:  "synth-model",
+					OnPress: func(core.PressEvent) { u.pickOpen.Set(!u.pickOpen.Get()) },
 					StyleFunc: func() core.Style {
 						p := u.pal()
 						return core.Style{
+							Direction:    core.Row,
+							AlignItems:   core.AlignCenter,
 							Padding:      core.Symmetric(7, 12),
 							CornerRadius: 9,
 							BorderWidth:  1,
@@ -114,21 +160,12 @@ func (u *ui) modelPicker() core.Node {
 							Hover:        &core.Style{Background: p.SurfaceHover},
 						}
 					},
-					Trigger: core.Text{
+					Children: []core.Node{core.Text{
 						ContentFunc: label,
 						StyleFunc: func() core.Style {
 							return core.Style{FontSize: 13, Color: u.pal().Text, FontWeight: core.FontWeightMedium}
 						},
-					},
-					PopupStyle: core.Style{
-						Padding:      core.All(6),
-						CornerRadius: 10,
-						BorderWidth:  1,
-						BorderColor:  u.pal().Border,
-						Background:   u.pal().Surface,
-						Gap:          2,
-					},
-					Children: items,
+					}},
 				}
 			},
 			Else: func(*core.Scope) core.Node {
@@ -138,7 +175,22 @@ func (u *ui) modelPicker() core.Node {
 				)
 			},
 		},
+		options,
 	)
+}
+
+// mutedLine 是下拉项的第二行：仓库 + 音色数。
+func mutedLine(repo string, voices int) string {
+	parts := []string{}
+	if repo != "" {
+		parts = append(parts, repo)
+	} else {
+		parts = append(parts, "本地 / 在线")
+	}
+	if voices > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个音色", voices))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // selectedReady 当前选中的模型是不是「已启用」且权重就绪（能不能拿来合成）。
@@ -313,7 +365,7 @@ func (u *ui) resultCard() core.Node {
 							return
 						}
 						if err := openPath(s.DirPair.OutDir); err != nil {
-							u.post(func() { u.st.err = err.Error() })
+							u.post(func() { u.st.fail(err.Error()) })
 						}
 					}, "synth-open-dir"),
 					u.button(fixed("播放"), buttonPrimary, nil, u.play, "synth-play"),

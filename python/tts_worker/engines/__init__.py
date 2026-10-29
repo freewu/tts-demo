@@ -10,6 +10,7 @@ _REGISTRY: Dict[str, str] = {
     "mock": "tts_worker.engines.mock:MockEngine",
     "edge": "tts_worker.engines.edge:EdgeEngine",
     "hf-transformers": "tts_worker.engines.hf:HfTransformersEngine",
+    "coqui": "tts_worker.engines.coqui:CoquiEngine",
 }
 
 

@@ -15,6 +15,7 @@ set windows-shell := ["cmd", "/c"]
 set dotenv-load := true
 
 WEB := "web"
+PYDIR := "python"
 PORT := env("TTS_PORT", "8848")
 API := "http://127.0.0.1:" + PORT
 PY := env("TTS_PY", if os() == "windows" { "python" } else { "python3" })
@@ -182,12 +183,16 @@ lint:
 test:
     cargo test --workspace
 
+# python worker 测试（进度聚合 / 音频工具）
+py-test:
+    cd {{PYDIR}} && {{PY}} -m unittest discover -s tests
+
 # 前端类型检查
 web-check:
     cd {{WEB}} && npm run check
 
-# 全量检查：后端 + 前端 + 桌面壳
-check: fmt lint test web-check desktop-check
+# 全量检查：后端 + python + 前端 + 桌面壳
+check: fmt lint test py-test web-check desktop-check
 
 # ---------------------------------------------------------------- 发布
 
