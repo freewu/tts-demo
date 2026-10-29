@@ -49,7 +49,19 @@ function line(ev: AppEvent): { cls: string; text: string } {
 export default function LogPanel({ events }: Props) {
   const [hideStderr, setHideStderr] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [copied, setCopied] = useState<"all" | number | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+
+  // 复制走剪贴板 API；不强求 HTTPS，老浏览器退回 execCommand 会太啰嗦，直接提示失败
+  async function copy(text: string, mark: "all" | number) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(mark);
+      window.setTimeout(() => setCopied(null), 1600);
+    } catch {
+      setCopied(null);
+    }
+  }
 
   const visible = events.filter(
     (ev) => !hideStderr || !(ev.type === "log" && ev.level === "stderr"),
@@ -82,6 +94,14 @@ export default function LogPanel({ events }: Props) {
             />
             暂停滚动
           </label>
+          <button
+            type="button"
+            className="btn ghost"
+            disabled={visible.length === 0}
+            onClick={() => copy(visible.map((ev) => line(ev).text).join("\n"), "all")}
+          >
+            {copied === "all" ? "已复制" : "复制全部"}
+          </button>
           <span className="muted small">{visible.length} 条</span>
         </div>
       </header>
@@ -90,7 +110,15 @@ export default function LogPanel({ events }: Props) {
           const { cls, text } = line(ev);
           return (
             <div key={`${ev.ts}-${i}`} className={`logline ${cls}`}>
-              {text}
+              <span>{text}</span>
+              <button
+                type="button"
+                className="logcopy"
+                title="复制这一行"
+                onClick={() => copy(text, i)}
+              >
+                {copied === i ? "已复制" : "复制"}
+              </button>
             </div>
           );
         })}

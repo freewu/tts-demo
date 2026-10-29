@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,5 +96,41 @@ func TestModelTagsVisible(t *testing.T) {
 	app.Find("text:zero-shot")
 	if app.Query("text:约 1.5 GiB（coqui 官方 release zip）") == nil {
 		app.Find("text:体积参考：约 1.5 GiB（coqui 官方 release zip）")
+	}
+}
+
+// TestNavSettingsBelowLogs 设置页排在日志页下面（用户习惯：先看日志，再改设置）。
+func TestNavSettingsBelowLogs(t *testing.T) {
+	app := startApp(t)
+	app.WaitFor("id:nav-settings", 5*time.Second)
+	logs := app.Find("id:nav-logs")
+	settings := app.Find("id:nav-settings")
+	if settings.Frame.Origin.Y <= logs.Frame.Origin.Y {
+		t.Fatalf("设置应该在日志下面：logs.Y=%v settings.Y=%v", logs.Frame.Origin.Y, settings.Frame.Origin.Y)
+	}
+}
+
+// TestLogsCopy 日志页能复制：整段（时间正序）和单条。
+func TestLogsCopy(t *testing.T) {
+	app := startApp(t)
+	app.WaitFor("id:nav-logs", 5*time.Second)
+	app.Press("id:nav-logs")
+	app.Settle()
+	// 日志是轮询来的：等它进来，「复制全部」才会从禁用变成可点
+	app.WaitFor("text:准备完成", 5*time.Second)
+
+	app.Press("id:logs-copy-all")
+	app.Settle()
+	if got := app.Clipboard; !strings.Contains(got, "准备完成") {
+		t.Fatalf("复制全部的内容不对：%q", got)
+	}
+	if !strings.Contains(app.Clipboard, "  info   ") {
+		t.Fatalf("复制的日志应该带级别列：%q", app.Clipboard)
+	}
+
+	app.Press(fmt.Sprintf("id:logs-copy-%d-0", fixtureLogTs))
+	app.Settle()
+	if got := app.Clipboard; strings.Contains(got, "\n") || !strings.Contains(got, "准备完成") {
+		t.Fatalf("单条复制应该是单独一行：%q", got)
 	}
 }

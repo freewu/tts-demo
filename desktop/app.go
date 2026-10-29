@@ -71,9 +71,9 @@ func (u *ui) sidebar() core.Node {
 			u.navItem("history", "生成记录", "播放 · 删除 · 目录", lucide.Timeline()),
 			u.navItem("python", "Python 环境", "解释器与 venv", lucide.Terminal()),
 			u.navItem("logs", "日志", "进度与错误", lucide.ScrollText()),
+			u.navItem("settings", "设置", "权重与产物目录", lucide.Settings()),
 			core.View{Style: core.Style{FlexGrow: 1}},
 			u.divider(),
-			u.navItem("settings", "设置", "权重与产物目录", lucide.Settings()),
 			u.footer(),
 		},
 	}

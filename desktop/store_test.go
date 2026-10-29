@@ -50,6 +50,9 @@ func (f *fixture) setBreezeReady(ready bool) {
 	f.breezeReady = ready
 }
 
+// fixtureLogTs 是假后端那条日志的时间戳：固定下来，UI 测试才能按 key 选中那一行。
+const fixtureLogTs int64 = 1735689600000
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{}
@@ -135,7 +138,7 @@ func newFixture(t *testing.T) *fixture {
 	})
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"events": []any{
-			map[string]any{"type": "log", "ts": time.Now().UnixMilli(), "level": "info", "source": "core", "message": "准备完成"},
+			map[string]any{"type": "log", "ts": fixtureLogTs, "level": "info", "source": "core", "message": "准备完成"},
 		}})
 	})
 	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
