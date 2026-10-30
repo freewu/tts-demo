@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ModelInfo } from "../types";
 
 interface Props {
@@ -66,6 +67,8 @@ const STATE_LABEL: Record<string, string> = {
   error: "错误",
 };
 
+// ModelCard 默认只露三行（名字 / id·引擎·仓库 / 一句话描述），点标题行展开详情。
+// 操作按钮固定在右上角，所以在窄栏里也始终可见、不用滚。
 export default function ModelCard({
   model,
   busy,
@@ -73,6 +76,7 @@ export default function ModelCard({
   onActivate,
   onDeactivate,
 }: Props) {
+  const [open, setOpen] = useState(false);
   const state = model.runtime.state;
   const hub = model.hub ?? undefined;
   const weights = model.weights;
@@ -82,123 +86,192 @@ export default function ModelCard({
   const preparing = state === "preparing";
   const indeterminate = preparing && !downloading;
   const showBar = downloading || weights?.state === "partial" || indeterminate;
+  const usable = model.usable !== false;
+  const blocked = !usable ? model.blocked_reason || "本机不满足运行条件" : "";
   const hubBadge = !hub
     ? null
     : hub.exists
       ? `${hub.files.length} 文件 · ${formatBytes(hub.total_bytes)}`
       : hub.error ?? "Hub 不可达";
 
+  const power = (() => {
+    // 只给一个动作按钮：没下完「下载」、下完了「启用」、启用中「禁用」
+    if (!weightsReady) {
+      return (
+        <button
+          className="btn primary"
+          disabled={busy !== null || downloading || !usable}
+          title={downloading ? "下载进行中" : usable ? undefined : blocked}
+          onClick={() => onPrepare(model.id)}
+        >
+          {PREPARE_LABEL[weights?.state ?? "missing"] ?? "下载"}
+        </button>
+      );
+    }
+    if (!model.active) {
+      return (
+        <button
+          className="btn primary"
+          disabled={busy !== null || !usable}
+          title={usable ? undefined : blocked}
+          onClick={() => onActivate(model.id)}
+        >
+          启用
+        </button>
+      );
+    }
+    return (
+      <button className="btn ghost" disabled={busy !== null} onClick={() => onDeactivate(model.id)}>
+        禁用
+      </button>
+    );
+  })();
+
   return (
-    <article className={`card ${model.active ? "card-active" : ""}`}>
+    <article className={`card ${model.active ? "card-active" : ""} ${open ? "card-open" : ""}`}>
       <header className="card-head">
-        <div>
+        {/* 用 div 而不是 button：里面是 h3/p，button 只允许 phrasing content */}
+        <div
+          className="card-title"
+          role="button"
+          tabIndex={0}
+          aria-expanded={open}
+          title={open ? "收起详情" : "展开详情"}
+          onClick={() => setOpen((v) => !v)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setOpen((v) => !v);
+            }
+          }}
+        >
           <h3>
-            {model.name}
+            <span className="card-name">{model.name}</span>
             {model.featured && <span className="pill pill-accent">推荐</span>}
+            {model.active && <span className="pill pill-ok">已启用</span>}
+            {!usable && (
+              <span className="pill pill-danger" title={blocked}>
+                本机不可用
+              </span>
+            )}
+            <span className={`chev ${open ? "chev-open" : ""}`} aria-hidden="true">
+              ⌄
+            </span>
           </h3>
-          <p className="muted small">
+          <p className="muted small card-meta">
             <code>{model.id}</code> · {model.engine}
             {model.repo ? ` · ${model.repo}` : " · 本地"}
           </p>
         </div>
-        <span className={`dot dot-${state}`} title={STATE_LABEL[state] ?? state} />
+        <div className="card-head-right">
+          <span className={`dot dot-${state}`} title={STATE_LABEL[state] ?? state} />
+          {power}
+        </div>
       </header>
 
-      <p className="desc">{model.description}</p>
+      {/* 第三行：一句话描述，收起时截断成一行 */}
+      <p className={open ? "desc" : "desc desc-clamp"}>{model.description}</p>
 
-      <div className="tags">
-        {model.languages.map((lang) => (
-          <span key={lang} className="pill">
-            {lang}
-          </span>
-        ))}
-        {model.voices.length > 0 && (
-          <span className="pill">{model.voices.length} 音色</span>
-        )}
-        {model.requires_gpu && <span className="pill pill-warn">需要 GPU</span>}
-        <span className="pill">{model.size_hint || "未标注体积"}</span>
-      </div>
+      {/* 下载/装依赖是「正在发生的事」，收起时也要能看见，不然以为卡住了 */}
+      {!open && showBar && (
+        <div
+          className={`bar ${downloading || indeterminate ? "bar-live" : "bar-idle"}`}
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={indeterminate ? undefined : weights?.percent ?? undefined}
+        >
+          <span style={{ width: `${indeterminate ? 100 : weights?.percent ?? 100}%` }} />
+        </div>
+      )}
 
-      {model.repo && (
-        <div className="weights">
-          <div className="weights-head">
-            <span className="muted small">权重</span>
-            <span className={weightsReady ? "ok small" : "muted small"}>
-              {weightsText(weights)}
-            </span>
+      {open && (
+        <div className="card-detail">
+          <div className="tags">
+            {model.languages.map((lang) => (
+              <span key={lang} className="pill">
+                {lang}
+              </span>
+            ))}
+            {model.voices.length > 0 && (
+              <span className="pill">{model.voices.length} 音色</span>
+            )}
+            {model.clone && <span className="pill pill-accent">可克隆音色</span>}
+            {model.requires_gpu && <span className="pill pill-warn">需要 GPU</span>}
+            <span className="pill">{model.size_hint || "未标注体积"}</span>
+            {model.tags?.map((tag) => (
+              <span key={tag} className="pill">
+                {tag}
+              </span>
+            ))}
           </div>
-          {showBar && (
-            <div
-              className={`bar ${downloading || indeterminate ? "bar-live" : "bar-idle"}`}
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={indeterminate ? undefined : weights?.percent ?? undefined}
-            >
-              <span style={{ width: `${indeterminate ? 100 : weights?.percent ?? 100}%` }} />
+
+          {!usable && (
+            <div className="alert alert-inline" role="status">
+              {blocked}
             </div>
           )}
-          {indeterminate && (
-            <p className="muted small hint">
-              {model.runtime.message || "正在装依赖…（第一次装 hf extras 会比较久）"}
-              {elapsed(model.runtime.updated_at) ? ` · ${elapsed(model.runtime.updated_at)}` : ""}
-            </p>
-          )}
-          {!weightsReady && !indeterminate && (
-            <p className="muted small hint">
-              {weights?.message ||
-                (weights?.state === "partial"
-                  ? "下载没完成，点「继续下载」从断点接着下，已下载的不会重复下。"
-                  : "点「下载」会先装依赖再下载权重；下完才能启用。")}
-            </p>
-          )}
-        </div>
-      )}
 
-      {hub && (
-        <div className="hub-line">
-          <span className={hub.exists ? "ok" : "warn"}>
-            {hub.exists ? "Hub 可达" : "Hub 探测失败"}
-          </span>
-          <span className="muted small"> · {hubBadge}</span>
-          {hub.pipeline_tag && (
-            <span className="muted small"> · {hub.pipeline_tag}</span>
+          {model.repo && (
+            <div className="weights">
+              <div className="weights-head">
+                <span className="muted small">权重</span>
+                <span className={weightsReady ? "ok small" : "muted small"}>
+                  {weightsText(weights)}
+                </span>
+              </div>
+              {showBar && (
+                <div
+                  className={`bar ${downloading || indeterminate ? "bar-live" : "bar-idle"}`}
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={indeterminate ? undefined : weights?.percent ?? undefined}
+                >
+                  <span style={{ width: `${indeterminate ? 100 : weights?.percent ?? 100}%` }} />
+                </div>
+              )}
+              {indeterminate && (
+                <p className="muted small hint">
+                  {model.runtime.message || "正在装依赖…（第一次装 hf extras 会比较久）"}
+                  {elapsed(model.runtime.updated_at) ? ` · ${elapsed(model.runtime.updated_at)}` : ""}
+                </p>
+              )}
+              {!weightsReady && !indeterminate && (
+                <p className="muted small hint">
+                  {weights?.message ||
+                    (weights?.state === "partial"
+                      ? "下载没完成，点「继续下载」从断点接着下，已下载的不会重复下。"
+                      : "点「下载」会先装依赖再下载权重；下完才能启用。")}
+                </p>
+              )}
+            </div>
           )}
-        </div>
-      )}
-      {!hub && model.probe && (
-        <div className="hub-line muted small">Hub 信息未加载</div>
-      )}
 
-      <footer className="card-foot">
-        <span className={`state state-${state}`}>
-          {model.active ? "已启用" : STATE_LABEL[state] ?? state}
-          {model.runtime.message ? ` · ${model.runtime.message}` : ""}
-        </span>
-        <div className="actions">
-          {/* 只给一个动作按钮：没下完「下载」、下完了「启用」、启用中「禁用」 */}
-          {!weightsReady && (
-            <button
-              className="btn primary"
-              disabled={busy !== null || downloading}
-              title={downloading ? "下载进行中" : undefined}
-              onClick={() => onPrepare(model.id)}
-            >
-              {PREPARE_LABEL[weights?.state ?? "missing"] ?? "下载"}
-            </button>
+          {hub && (
+            <div className="hub-line">
+              <span className={hub.exists ? "ok" : "warn"}>
+                {hub.exists ? "Hub 可达" : "Hub 探测失败"}
+              </span>
+              <span className="muted small"> · {hubBadge}</span>
+              {hub.pipeline_tag && <span className="muted small"> · {hub.pipeline_tag}</span>}
+            </div>
           )}
-          {weightsReady && !model.active && (
-            <button className="btn primary" disabled={busy !== null} onClick={() => onActivate(model.id)}>
-              启用
-            </button>
-          )}
-          {weightsReady && model.active && (
-            <button className="btn ghost" disabled={busy !== null} onClick={() => onDeactivate(model.id)}>
-              禁用
-            </button>
-          )}
+          {!hub && model.probe && <div className="hub-line muted small">Hub 信息未加载</div>}
+
+          <div className="card-status">
+            <span className={`state state-${state}`}>
+              {model.active ? "已启用" : STATE_LABEL[state] ?? state}
+              {model.runtime.message ? ` · ${model.runtime.message}` : ""}
+            </span>
+            {model.voices.length > 0 && (
+              <span className="muted small voices-line">
+                音色：{model.voices.map((v) => v.name || v.id).join(" / ")}
+              </span>
+            )}
+          </div>
         </div>
-      </footer>
+      )}
     </article>
   );
 }

@@ -248,6 +248,104 @@ func (u *ui) voicesOf() []string {
 	return nil
 }
 
+// cloneChips 是参考音频库的横向列表：点一下就用这条克隆音色，右边带个删除。
+//
+// 用 core.Each（而不是把列表算完拼成静态节点）：导入/删除之后列表会变，
+// Each 才会按 key 递增地更新，否则一进页面就把当时的库"冻"在界面上了。
+func (u *ui) cloneChips() core.Node {
+	chips := core.Each(
+		func() []VoiceFile { return u.data().clones },
+		func(v VoiceFile) string { return v.ID },
+		func(_ *core.Scope, item func() VoiceFile, _ func() int) core.Node {
+			picked := func() bool { return u.refAudio.Get() == item().ID }
+			name := func() string {
+				label := item().Name
+				if v := item().DurationMS; v > 0 {
+					label += fmt.Sprintf("（%.1fs）", float64(v)/1000)
+				}
+				return label
+			}
+			return core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+				Children: []core.Node{
+					base.Button{
+						TestID:   "clone-" + item().ID,
+						Selected: picked,
+						OnPress: func(core.PressEvent) {
+							if picked() {
+								u.refAudio.Set("")
+								return
+							}
+							u.refAudio.Set(item().ID)
+						},
+						StyleFunc: func() core.Style {
+							p := u.pal()
+							style := core.Style{
+								Padding:      core.Symmetric(4, 10),
+								CornerRadius: 7,
+								BorderWidth:  1,
+								BorderColor:  p.Border,
+								Background:   p.Background,
+								Hover:        &core.Style{Background: p.SurfaceHover},
+							}
+							if picked() {
+								style.BorderColor = p.Accent
+								style.Background = p.Accent.Faded(0.14)
+							}
+							return style
+						},
+						Children: []core.Node{core.Text{
+							ContentFunc: name,
+							StyleFunc: func() core.Style {
+								c := u.pal().TextMuted
+								if picked() {
+									c = u.pal().Accent
+								}
+								return core.Style{FontSize: 12, Color: c}
+							},
+						}},
+					},
+					base.Button{
+						TestID:  "clone-del-" + item().ID,
+						OnPress: func(core.PressEvent) { u.deleteClone(item().ID) },
+						StyleFunc: func() core.Style {
+							return core.Style{
+								Padding:      core.Symmetric(4, 7),
+								CornerRadius: 7,
+								BorderWidth:  1,
+								BorderColor:  u.pal().Border,
+								Hover:        &core.Style{Background: u.pal().SurfaceHover},
+							}
+						},
+						Children: []core.Node{core.Text{
+							ContentFunc: fixed("×"),
+							StyleFunc: func() core.Style {
+								return core.Style{FontSize: 12, Color: u.pal().Danger}
+							},
+						}},
+					},
+				},
+			}
+		},
+	)
+	return core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Wrap: core.Wrap},
+		Children: []core.Node{
+			core.Show{
+				When: func() bool { return len(u.data().clones) > 0 },
+				Then: func(*core.Scope) core.Node { return u.muted(fixed("已导入"), 12) },
+			},
+			core.Show{
+				When: func() bool { return len(u.data().clones) == 0 },
+				Then: func(*core.Scope) core.Node {
+					return u.muted(fixed("参考音频库还是空的：下面填个路径导入一段 wav。"), 11)
+				},
+			},
+			chips,
+		},
+	}
+}
+
 func (u *ui) synthForm() core.Node {
 	voiceChips := core.Show{
 		When: func() bool { return len(u.voicesOf()) > 0 },
@@ -292,6 +390,64 @@ func (u *ui) synthForm() core.Node {
 		},
 	}
 
+	// 克隆音色：只有清单里 clone = true 的模型才露出这块
+	clone := core.Show{
+		When: func() bool {
+			m, ok := u.modelByIDIn(u.enabledModels(), u.model.Get())
+			return ok && m.Clone
+		},
+		Then: func(*core.Scope) core.Node {
+			return core.View{
+				Style: core.Style{Gap: 8},
+				Children: []core.Node{
+					row(8,
+						u.muted(fixed("克隆音色"), 12),
+						u.muted(func() string {
+							if id := u.refAudio.Get(); id != "" {
+								return "正在用：" + u.cloneName(id)
+							}
+							return "上传一段 3~15 秒的参考音频，就能复制那个人的音色"
+						}, 11),
+						core.View{Style: core.Style{FlexGrow: 1}},
+						u.button(fixed("不用克隆"), buttonQuiet, func() bool {
+							return u.refAudio.Get() == ""
+						}, func() { u.refAudio.Set(""); u.refText.Set("") }, "clone-clear"),
+					),
+					u.cloneChips(),
+					row(6,
+						core.View{
+							Style:    core.Style{FlexGrow: 1},
+							Children: []core.Node{u.input(u.clonePath, "音频文件的完整路径（例如 D:/ref.wav），或用下面的按钮上传", false, 0, "clone-path")},
+						},
+						u.button(fixed("导入本机文件"), buttonQuiet, nil, u.importClone, "clone-import"),
+						u.button(fixed("打开目录"), buttonQuiet, func() bool {
+							return u.data().cloneAt == ""
+						}, func() {
+							if dir := u.data().cloneAt; dir != "" {
+								if err := openPath(dir); err != nil {
+									u.post(func() { u.st.fail(err.Error()) })
+								}
+							}
+						}, "clone-open-dir"),
+					),
+					core.Show{
+						When: func() bool { return u.refAudio.Get() != "" },
+						Then: func(*core.Scope) core.Node {
+							return u.input(u.refText, "参考文本（这段音频说的是什么；Breeze / Qwen3-TTS 克隆必填）", false, 0)
+						},
+					},
+					u.muted(func() string {
+						dir := u.data().cloneAt
+						if dir == "" {
+							return "参考音频存在数据目录的 voices/ 里，所有能克隆的模型共用。"
+						}
+						return "参考音频放在 " + dir + "（也可以自己把 wav 拖进去，15 秒内会刷出来）"
+					}, 11),
+				},
+			}
+		},
+	}
+
 	speed := row(6,
 		u.muted(fixed("语速"), 12),
 		u.button(fixed("−"), buttonQuiet, func() bool { return u.speed.Get() <= 0.5 }, func() {
@@ -314,6 +470,7 @@ func (u *ui) synthForm() core.Node {
 		),
 		u.input(u.draft, "输入要合成的文本…", true, 120),
 		voiceChips,
+		clone,
 		row(14,
 			speed,
 			core.View{Style: core.Style{FlexGrow: 1}},

@@ -6,13 +6,14 @@ import ModelCard from "./components/ModelCard";
 import PythonPanel from "./components/PythonPanel";
 import SettingsPanel from "./components/SettingsPanel";
 import SynthPanel from "./components/SynthPanel";
-import type { AppEvent, EnvStatus, ModelInfo } from "./types";
+import type { AppEvent, EnvStatus, GpuInfo, ModelInfo } from "./types";
 
 const MAX_EVENTS = 400;
 
 export default function App() {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [env, setEnv] = useState<EnvStatus | null>(null);
+  const [gpu, setGpu] = useState<GpuInfo | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [events, setEvents] = useState<AppEvent[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -31,6 +32,7 @@ export default function App() {
       const data = await api.models(probeHub);
       setModels(data.models);
       setEnv(data.env);
+      setGpu(data.gpu ?? data.env?.gpu ?? null);
       setActiveId(data.active ?? data.models.find((m) => m.active)?.id ?? null);
       setError(null);
     } catch (err) {
@@ -127,6 +129,11 @@ export default function App() {
           <span className={`pill ${env?.ready ? "pill-ok" : "pill-warn"}`}>
             {env ? (env.ready ? `python 就绪 (${env.tool})` : env.message) : "检测环境…"}
           </span>
+          {gpu && gpu.known && (
+            <span className={`pill ${gpu.available ? "pill-ok" : "pill-warn"}`} title={gpu.reason}>
+              {gpu.available ? `CUDA · ${gpu.name || "可用"}` : "无 CUDA"}
+            </span>
+          )}
           {env && !env.ready && (
             <button
               className="btn primary"
@@ -161,6 +168,11 @@ export default function App() {
             <h2>模型</h2>
             <span className="muted small">{models.length} 个已注册</span>
           </div>
+          {gpu && gpu.known && !gpu.available && (
+            <div className="alert alert-inline">
+              {`本机没有检测到可用的 CUDA（${gpu.reason || gpu.source}）。标了「需要 GPU」的模型在这里只会显示「本机不可用」，不会被下载。CPU 上能跑的：kokoro-82m / chattts / xtts-v2 / edge-tts。`}
+            </div>
+          )}
           {!loaded && <div className="muted">加载中…</div>}
           {featured.map((model) => (
             <ModelCard

@@ -8,6 +8,8 @@ import type {
   PythonResponse,
   PythonVersionsResponse,
   SynthResponse,
+  VoiceFile,
+  VoicesResponse,
 } from "./types";
 
 const BASE = import.meta.env.VITE_API_BASE ?? "";
@@ -50,12 +52,34 @@ export const api = {
     text: string;
     voice?: string;
     speed?: number;
+    /** 克隆音色的参考音频（参考音频库里的 id） */
+    ref_audio?: string;
+    /** 参考音频对应的文字（Breeze / Qwen3-TTS 克隆要用） */
+    ref_text?: string;
   }): Promise<SynthResponse> {
     return fetch(`${BASE}/api/synthesize`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
     }).then(toJson<SynthResponse>);
+  },
+  /** 克隆音色的参考音频库 */
+  voices(): Promise<VoicesResponse> {
+    return fetch(`${BASE}/api/voices`).then(toJson<VoicesResponse>);
+  },
+  uploadVoice(file: File, name?: string): Promise<VoiceFile> {
+    const form = new FormData();
+    // 第三个参数带上原始文件名，后端据此取扩展名和展示名
+    form.append("file", file, name ?? file.name);
+    return fetch(`${BASE}/api/voices`, { method: "POST", body: form }).then(toJson<VoiceFile>);
+  },
+  deleteVoice(id: string): Promise<unknown> {
+    return fetch(`${BASE}/api/voices/${encodeURIComponent(id)}`, { method: "DELETE" }).then(
+      (res) => {
+        if (!res.ok && res.status !== 204) return toJson(res);
+        return undefined;
+      },
+    );
   },
   settings(): Promise<SettingsResponse> {
     return fetch(`${BASE}/api/settings`).then(toJson<SettingsResponse>);

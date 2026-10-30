@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -39,6 +40,11 @@ type store struct {
 	busySince uint64
 	notice    string
 	err       string
+	// clones 是克隆音色的参考音频库（<root>/voices）。
+	clones  []VoiceFile
+	cloneAt string
+	// expanded 记哪些模型卡展开了详情：默认全部收起，只露前三行。
+	expanded map[string]bool
 	// toastAt 是最近一条提示的时间：右下角的弹窗到点自己消失。
 	toastAt uint64
 }
@@ -76,6 +82,12 @@ type ui struct {
 	ver       *core.Signal[string]
 	// pickOpen 是合成页模型下拉的就地展开状态。
 	pickOpen *core.Signal[bool]
+	// refAudio 是当前选中的克隆参考音频（VoiceFile.ID，空 = 用内置音色）。
+	refAudio *core.Signal[string]
+	// refText 是参考音频对应的文字稿（Breeze / Qwen3-TTS 克隆要用）。
+	refText *core.Signal[string]
+	// clonePath 是「导入本机文件」输入框里的路径。
+	clonePath *core.Signal[string]
 
 	refreshing atomic.Bool
 }
@@ -97,6 +109,9 @@ func newUI(cx *core.Scope) *ui {
 		outDir:    core.NewSignal(cx, ""),
 		ver:       core.NewSignal(cx, ""),
 		pickOpen:  core.NewSignal(cx, false),
+		refAudio:  core.NewSignal(cx, ""),
+		refText:   core.NewSignal(cx, ""),
+		clonePath: core.NewSignal(cx, ""),
 	}
 	cx.Cleanup(stopServer)
 	return u
@@ -151,6 +166,8 @@ func (u *ui) refresh() {
 			Items []HistoryEntry `json:"items"`
 		}
 		_ = u.cl.do(ctx, http.MethodGet, "/api/history?limit=100", nil, &history, 10*time.Second)
+		var clips VoicesResponse
+		_ = u.cl.do(ctx, http.MethodGet, "/api/voices", nil, &clips, 10*time.Second)
 		u.post(func() {
 			if err != nil {
 				u.st.connected = false
@@ -168,6 +185,8 @@ func (u *ui) refresh() {
 				u.applySettings(settings)
 			}
 			u.st.history = history.Items
+			u.st.clones = clips.Voices
+			u.st.cloneAt = clips.Dir
 			u.pickModel(res.Active)
 		})
 	}()
@@ -215,8 +234,18 @@ func (u *ui) modelByID(id string) (ModelInfo, bool) {
 	return ModelInfo{}, false
 }
 
+// logLineKey 给一行日志一个稳定的 key：时间戳 + 内容。
+//
+// 不能用下标：新日志插到最上面会把所有下标顶掉，Each 就会把每一行都当新行重建，
+// 用户拖选中的文字（选区认的是节点 id）下一帧就没了。内容 + 时间戳相同的两行
+// 视觉上一模一样，挤在同一个 key 上无所谓。
+func logLineKey(ts uint64, level, source, message string) string {
+	return fmt.Sprintf("%d|%s|%s|%s", ts, level, source, message)
+}
+
 func (u *ui) applyLogs(events []Event) {
 	lines := make([]logLine, 0, len(events))
+	seen := make(map[string]int, len(events))
 	for i := len(events) - 1; i >= 0; i-- {
 		ev := events[i]
 		if ev.Type != "log" && ev.Type != "progress" && ev.Type != "status" && ev.Type != "env" {
@@ -244,8 +273,14 @@ func (u *ui) applyLogs(events []Event) {
 		if level == "" {
 			level = "info"
 		}
+		key := logLineKey(ev.Ts, level, source, message)
+		// 完全一样的行（同毫秒同内容）加个序号，免得 Each 拿到重复 key
+		seen[key]++
+		if n := seen[key]; n > 1 {
+			key = fmt.Sprintf("%s#%d", key, n)
+		}
 		lines = append(lines, logLine{
-			key:     fmt.Sprintf("%d-%d", ev.Ts, i),
+			key:     key,
 			at:      time.UnixMilli(int64(ev.Ts)),
 			level:   level,
 			source:  source,
@@ -335,6 +370,72 @@ func (u *ui) action(busy string, fn func(ctx context.Context) (string, error)) {
 		})
 		u.refresh()
 	}()
+}
+
+// ---------------------------------------------------------------- 克隆音色
+
+// importClone 把用户填的本机路径导入参考音频库。
+//
+// 桌面壳没有「音频文件选择器」（NSGo 的 picker 只处理图片），
+// 所以这里退一步：粘一个绝对路径，服务端负责复制进库。
+func (u *ui) importClone() {
+	path := u.clonePath.Get()
+	if path == "" {
+		u.post(func() { u.st.fail("先填一个音频文件的完整路径，例如 D:/ref.wav") })
+		return
+	}
+	u.action("正在导入参考音频…", func(ctx context.Context) (string, error) {
+		var out VoiceFile
+		body := map[string]any{"path": path}
+		if err := u.cl.do(ctx, http.MethodPost, "/api/voices", body, &out, 60*time.Second); err != nil {
+			return "", err
+		}
+		u.post(func() {
+			u.clonePath.Set("")
+			u.refAudio.Set(out.ID)
+			u.st.clones = append([]VoiceFile{out}, u.st.clones...)
+			u.st.say("已导入参考音频：" + out.Name)
+		})
+		return "", nil
+	})
+}
+
+// deleteClone 删掉当前选中的参考音频。
+func (u *ui) deleteClone(id string) {
+	u.action("正在删除参考音频…", func(ctx context.Context) (string, error) {
+		path := "/api/voices/" + url.PathEscape(id)
+		if err := u.cl.do(ctx, http.MethodDelete, path, nil, nil, 30*time.Second); err != nil {
+			return "", err
+		}
+		u.post(func() {
+			list := make([]VoiceFile, 0, len(u.st.clones))
+			for _, v := range u.st.clones {
+				if v.ID != id {
+					list = append(list, v)
+				}
+			}
+			u.st.clones = list
+			if u.refAudio.Get() == id {
+				u.refAudio.Set("")
+			}
+			u.st.say("已删除参考音频")
+		})
+		return "", nil
+	})
+}
+
+// cloneName 把参考音频 id 翻成展示名（找不到就原样返回）。
+func (u *ui) cloneName(id string) string {
+	for _, v := range u.data().clones {
+		if v.ID == id {
+			name := v.Name
+			if v.DurationMS > 0 {
+				name += fmt.Sprintf("（%.1fs）", float64(v.DurationMS)/1000)
+			}
+			return name
+		}
+	}
+	return id
 }
 
 // ---------------------------------------------------------------- 设置
@@ -444,6 +545,19 @@ func (u *ui) playEntry(entry HistoryEntry) {
 	}()
 }
 
+// modelOpen 报告某个模型卡是不是展开着（默认收起）。
+func (u *ui) modelOpen(id string) bool { return u.data().expanded[id] }
+
+// toggleModel 展开/收起模型卡详情。
+func (u *ui) toggleModel(id string) {
+	u.post(func() {
+		if u.st.expanded == nil {
+			u.st.expanded = map[string]bool{}
+		}
+		u.st.expanded[id] = !u.st.expanded[id]
+	})
+}
+
 func (u *ui) prepareModel(id string) {
 	u.action("准备 "+id, func(ctx context.Context) (string, error) {
 		err := u.cl.do(ctx, http.MethodPost, "/api/models/"+id+"/prepare", nil, nil, 60*time.Second)
@@ -470,6 +584,7 @@ func (u *ui) deactivateModel(id string) {
 
 func (u *ui) synthesize() {
 	id, text, voice, speed := u.model.Get(), u.draft.Get(), u.voice.Get(), u.speed.Get()
+	refAudio, refText := u.refAudio.Get(), strings.TrimSpace(u.refText.Get())
 	if text == "" {
 		u.post(func() { u.st.fail("先输入要合成的文本") })
 		return
@@ -483,7 +598,13 @@ func (u *ui) synthesize() {
 	}
 	u.action("合成中…", func(ctx context.Context) (string, error) {
 		body := map[string]any{"model": id, "text": text, "speed": speed}
-		if voice != "" {
+		if refAudio != "" {
+			// 选了克隆音色：参考音频优先，内置音色就不传了
+			body["ref_audio"] = refAudio
+			if refText != "" {
+				body["ref_text"] = refText
+			}
+		} else if voice != "" {
 			body["voice"] = voice
 		}
 		var res SynthResult

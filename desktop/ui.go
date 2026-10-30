@@ -29,6 +29,7 @@ func (u *ui) setupTheme() {
 	l.Success = core.RGB(0x12885b)
 	l.Warning = core.RGB(0xa8700c)
 	l.Danger = core.RGB(0xc1343c)
+	l.Selection = core.RGBA(0x2f6fed, 0.22)
 
 	d := &t.Dark
 	d.Background = core.RGB(0x0e1116)
@@ -45,6 +46,7 @@ func (u *ui) setupTheme() {
 	d.Success = core.RGB(0x3ecf8e)
 	d.Warning = core.RGB(0xf2b13c)
 	d.Danger = core.RGB(0xf0616c)
+	d.Selection = core.RGBA(0x4c8dff, 0.32)
 
 	t.Radius = 10
 	u.cx.SetTheme(t)
@@ -76,6 +78,18 @@ func (u *ui) strong(get func() string, size core.Points, color colorFn) core.Nod
 
 func (u *ui) muted(get func() string, size core.Points) core.Node {
 	return u.text(get, size, func() core.Color { return u.pal().TextMuted })
+}
+
+// textNoSelect 是一段「不参与拖选」的文字：放在可拖选的区域里也不会被选进去
+// （典型场景：每行右边的「复制」按钮文字）。
+func (u *ui) textNoSelect(get func() string, size core.Points, color colorFn) core.Node {
+	return core.Text{
+		ContentFunc: get,
+		Selectable:  core.SelectableOff,
+		StyleFunc: func() core.Style {
+			return core.Style{FontSize: size, Color: color(), LineHeightMultiple: 1.35}
+		},
+	}
 }
 
 // fixed 把常量包成绑定，省得每次写闭包。
@@ -537,8 +551,13 @@ func fmtBytes(n uint64) string {
 }
 
 // input 是平台原生输入框；value 用信号做受控绑定。
-func (u *ui) input(value *core.Signal[string], placeholder string, multiline bool, minHeight core.Points) core.Node {
+func (u *ui) input(value *core.Signal[string], placeholder string, multiline bool, minHeight core.Points, testID ...string) core.Node {
+	id := ""
+	if len(testID) > 0 {
+		id = testID[0]
+	}
 	return base.Input{
+		TestID:      id,
 		Value:       value.Get,
 		OnChange:    value.Set,
 		Placeholder: placeholder,

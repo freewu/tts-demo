@@ -46,21 +46,50 @@ function line(ev: AppEvent): { cls: string; text: string } {
   }
 }
 
+// copyText 复制一段文本：先试剪贴板 API，不行（非安全上下文 / 没权限）
+// 就退回隐藏 textarea + execCommand，两条路都失败才算失败。
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 落到下面的老办法
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.top = "-1000px";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export default function LogPanel({ events }: Props) {
   const [hideStderr, setHideStderr] = useState(false);
   const [paused, setPaused] = useState(false);
   const [copied, setCopied] = useState<"all" | number | null>(null);
+  const [failed, setFailed] = useState<"all" | number | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
 
-  // 复制走剪贴板 API；不强求 HTTPS，老浏览器退回 execCommand 会太啰嗦，直接提示失败
+  // 复制失败时不再默默无视：按钮上直接写「复制失败」
   async function copy(text: string, mark: "all" | number) {
-    try {
-      await navigator.clipboard.writeText(text);
+    if (await copyText(text)) {
       setCopied(mark);
       window.setTimeout(() => setCopied(null), 1600);
-    } catch {
-      setCopied(null);
+      return;
     }
+    setFailed(mark);
+    window.setTimeout(() => setFailed(null), 2400);
   }
 
   const visible = events.filter(
@@ -100,7 +129,7 @@ export default function LogPanel({ events }: Props) {
             disabled={visible.length === 0}
             onClick={() => copy(visible.map((ev) => line(ev).text).join("\n"), "all")}
           >
-            {copied === "all" ? "已复制" : "复制全部"}
+            {copied === "all" ? "已复制" : failed === "all" ? "复制失败" : "复制全部"}
           </button>
           <span className="muted small">{visible.length} 条</span>
         </div>
@@ -117,7 +146,7 @@ export default function LogPanel({ events }: Props) {
                 title="复制这一行"
                 onClick={() => copy(text, i)}
               >
-                {copied === i ? "已复制" : "复制"}
+                {copied === i ? "已复制" : failed === i ? "失败" : "复制"}
               </button>
             </div>
           );

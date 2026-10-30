@@ -126,7 +126,7 @@ func TestRealBackendUI(t *testing.T) {
 	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
 	app.WaitFor("text:Mock 合成器", 10*time.Second)
 	app.Find("text:BreezeTTS 2")
-	app.Find("text:hf-transformers")
+	app.Find("text:breeze")
 
 	// 真实后端上 breeze 的权重通常没下载：卡片写「未下载」，只有「下载」按钮
 	app.Find("text:未下载")

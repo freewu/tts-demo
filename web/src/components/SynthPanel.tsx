@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
-import type { ModelInfo, SynthResponse } from "../types";
+import type { ModelInfo, SynthResponse, VoiceFile } from "../types";
 
 interface Props {
   models: ModelInfo[];
@@ -25,6 +25,13 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SynthResponse | null>(null);
+
+  // 克隆音色：参考音频库 + 当前选中的那条 + 参考文本
+  const [clones, setClones] = useState<VoiceFile[]>([]);
+  const [refAudio, setRefAudio] = useState<string>("");
+  const [refText, setRefText] = useState<string>("");
+  const [uploading, setUploading] = useState(false);
+  const fileInput = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const hit = enabled.find((m) => m.id === activeId);
@@ -54,9 +61,59 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
     return model.voices.map((v) => ({ id: v.id, label: v.name || v.id }));
   }, [model]);
 
+  // 音色只在「换模型」或「音色列表变了」时校正一次：
+  // 之前是直接依赖 voices 数组，而 models 每 15 秒轮询一次、SSE 也会刷，
+  // 数组每次都是新对象 → 用户刚选的音色立刻被打回第一个（看起来就是「切不了」）。
+  const voiceKey = voices.map((v) => v.id).join(",");
   useEffect(() => {
-    setVoice(voices[0]?.id ?? "");
-  }, [voices]);
+    setVoice((current) => (current && voices.some((v) => v.id === current) ? current : voices[0]?.id ?? ""));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelId, voiceKey]);
+
+  const loadClones = useCallback(() => {
+    api
+      .voices()
+      .then((data) => setClones(data.voices ?? []))
+      .catch(() => setClones([]));
+  }, []);
+
+  useEffect(() => {
+    loadClones();
+  }, [loadClones]);
+
+  // 换模型时清掉克隆选择，避免把 A 模型的参考音频带进 B 模型
+  useEffect(() => {
+    setRefAudio("");
+    setRefText("");
+  }, [modelId]);
+
+  const canClone = Boolean(model?.clone);
+
+  async function upload(file: File) {
+    setUploading(true);
+    setError(null);
+    try {
+      const saved = await api.uploadVoice(file);
+      setClones((list) => [saved, ...list.filter((v) => v.id !== saved.id)]);
+      setRefAudio(saved.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploading(false);
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  }
+
+  async function removeClone(id: string) {
+    setError(null);
+    try {
+      await api.deleteVoice(id);
+      setClones((list) => list.filter((v) => v.id !== id));
+      if (refAudio === id) setRefAudio("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   async function run() {
     if (!model) return;
@@ -66,8 +123,11 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
       const resp = await api.synthesize({
         model: model.id,
         text,
-        voice: voice || undefined,
+        // 选了克隆音色就不传内置音色：参考音频优先
+        voice: refAudio ? undefined : voice || undefined,
         speed,
+        ref_audio: refAudio || undefined,
+        ref_text: refAudio && refText.trim() ? refText.trim() : undefined,
       });
       setResult(resp);
       onSynthesized?.();
@@ -101,7 +161,17 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
 
         <label>
           音色
-          <select value={voice} onChange={(e) => setVoice(e.target.value)}>
+          <select
+            value={refAudio ? "" : voice}
+            onChange={(e) => {
+              setVoice(e.target.value);
+              setRefAudio("");
+            }}
+            disabled={Boolean(refAudio)}
+            title={refAudio ? "正在用克隆音色，清掉克隆音色才能切回内置音色" : undefined}
+          >
+            {refAudio && <option value="">（用克隆音色，已忽略内置音色）</option>}
+            {voices.length === 0 && !refAudio && <option value="">这个模型没有内置音色</option>}
             {voices.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.label}
@@ -123,6 +193,66 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
         </label>
       </div>
 
+      {canClone && (
+        <div className="clone">
+          <div className="row">
+            <label>
+              克隆音色
+              <select value={refAudio} onChange={(e) => setRefAudio(e.target.value)}>
+                <option value="">不用（走上面的内置音色）</option>
+                {clones.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                    {v.duration_ms ? `（${(v.duration_ms / 1000).toFixed(1)}s）` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".wav,.flac,.mp3,.ogg,.m4a,audio/*"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void upload(file);
+              }}
+            />
+            <button
+              className="btn"
+              onClick={() => fileInput.current?.click()}
+              disabled={uploading}
+              title="上传一段 3~15 秒、干净无背景音的 wav"
+            >
+              {uploading ? "上传中…" : "上传参考音频"}
+            </button>
+            {refAudio && (
+              <button className="btn danger" onClick={() => void removeClone(refAudio)}>
+                删除这条
+              </button>
+            )}
+          </div>
+
+          {refAudio && (
+            <label>
+              参考文本（这段音频说的是什么，Breeze / Qwen3-TTS 克隆必填）
+              <input
+                type="text"
+                value={refText}
+                onChange={(e) => setRefText(e.target.value)}
+                placeholder="例如：这是一段用来克隆音色的参考录音。"
+              />
+            </label>
+          )}
+
+          <p className="muted small">
+            参考音频存在数据目录的 <code>voices/</code> 里，所有能克隆的模型共用；
+            3~15 秒、单人、无背景音效果最好。
+          </p>
+        </div>
+      )}
+
       <textarea
         value={text}
         rows={5}
@@ -135,7 +265,7 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
           <div className="bar bar-live">
             <span style={{ width: "100%" }} />
           </div>
-          <p className="hint muted small">模型在跑推理，第一次会久一点；完成后会自动出现在「生成记录」里。</p>
+          <p className="muted small">模型在跑推理，第一次会久一点；完成后会自动出现在「生成记录」里。</p>
         </div>
       )}
 

@@ -35,10 +35,12 @@ type ModelSpec struct {
 	SampleRate  uint32   `json:"sample_rate"`
 	Extras      []string `json:"extras"`
 	RequiresGPU bool     `json:"requires_gpu"`
-	SizeHint    string   `json:"size_hint"`
-	Tags        []string `json:"tags"`
-	Featured    bool     `json:"featured"`
-	Probe       bool     `json:"probe"`
+	// Clone 表示这个模型能做零样本克隆（合成页会露出「克隆音色」）。
+	Clone    bool     `json:"clone"`
+	SizeHint string   `json:"size_hint"`
+	Tags     []string `json:"tags"`
+	Featured bool     `json:"featured"`
+	Probe    bool     `json:"probe"`
 }
 
 // ModelRuntime 是 worker 的实时状态：idle | preparing | ready | running | error。
@@ -120,6 +122,10 @@ type ModelInfo struct {
 	WeightsCached bool          `json:"weights_cached"`
 	Weights       WeightsStatus `json:"weights"`
 	Hub           *HubInfo      `json:"hub"`
+	// Usable 表示本机能不能跑（例如 requires_gpu 但没检测到 CUDA 时是 false）。
+	Usable bool `json:"usable"`
+	// BlockedReason 是不能用的原因，直接展示给用户。
+	BlockedReason string `json:"blocked_reason"`
 }
 
 // EnvStatus 是 python 虚拟环境的状态。
@@ -203,6 +209,22 @@ type SynthResult struct {
 	AudioURL   string  `json:"audio_url"`
 	SampleRate uint32  `json:"sample_rate"`
 	DurationMS uint64  `json:"duration_ms"`
+}
+
+// VoiceFile 是克隆音色库里的一条参考音频（`<root>/voices`）。
+type VoiceFile struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Size       int64  `json:"size"`
+	DurationMS uint64 `json:"duration_ms"`
+	CreatedAt  string `json:"created_at"`
+}
+
+// VoicesResponse 是 GET /api/voices 的返回。
+type VoicesResponse struct {
+	Voices []VoiceFile `json:"voices"`
+	Dir    string      `json:"dir"`
 }
 
 // Event 是日志/进度事件，只有日志字段用得上。

@@ -73,6 +73,8 @@ export interface ModelInfo {
   sample_rate: number;
   extras: string[];
   requires_gpu: boolean;
+  /** 能做零样本克隆（界面会露出「克隆音色」上传区） */
+  clone: boolean;
   size_hint: string;
   tags: string[];
   featured: boolean;
@@ -83,6 +85,34 @@ export interface ModelInfo {
   weights_cached: boolean;
   weights: WeightsStatus;
   hub?: RepoInfo | null;
+  /** 本机能不能用（例如 requires_gpu 但没检测到 CUDA） */
+  usable: boolean;
+  /** 不能用的原因，直接展示给用户 */
+  blocked_reason?: string;
+}
+
+/** 一条克隆音色的参考音频（`<root>/voices` 里的一条） */
+export interface VoiceFile {
+  id: string;
+  name: string;
+  path: string;
+  size: number;
+  duration_ms?: number;
+  created_at: string;
+}
+
+export interface VoicesResponse {
+  voices: VoiceFile[];
+  dir: string;
+}
+
+export interface GpuInfo {
+  available: boolean;
+  /** false 表示没探测出来（既不是有也不是没有），别当成「没有」 */
+  known: boolean;
+  name: string;
+  source: string;
+  reason: string;
 }
 
 export interface EnvStatus {
@@ -96,6 +126,7 @@ export interface EnvStatus {
   venv_base?: string | null;
   base_mismatch: boolean;
   message: string;
+  gpu?: GpuInfo;
 }
 
 export interface PythonInterpreter {
@@ -138,6 +169,8 @@ export interface ModelsResponse {
   active?: string | null;
   /** 全部启用的模型：合成页在这几个之间切换 */
   active_models?: string[];
+  /** 本机 CUDA 探测结果（requires_gpu 的模型据此判断能不能用） */
+  gpu?: GpuInfo;
 }
 
 export interface DirPair {

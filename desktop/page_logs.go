@@ -57,7 +57,7 @@ func (u *ui) logsPage() core.Node {
 							Hover:        &core.Style{Background: p.SurfaceHover},
 						}
 					},
-					Children: []core.Node{u.muted(fixed("复制"), 11)},
+					Children: []core.Node{u.textNoSelect(fixed("复制"), 11, func() core.Color { return u.pal().TextMuted })},
 				}
 			}
 			return core.View{
@@ -112,7 +112,17 @@ func (u *ui) logsPage() core.Node {
 				TestID: "page-scroll",
 				Style:  core.Style{FlexGrow: 1, Width: core.Pct(100)},
 				Children: []core.Node{core.View{
-					Style:    core.Style{Padding: core.Edges{Right: 4, Bottom: 8}, Width: core.Pct(100)},
+					// 整块日志当网页正文：拖选跨行、Ctrl+A 全选、Ctrl+C 复制。
+					// nsgo 里文字默认只在「选区」内可选，不包这层就完全拖不动。
+					TestID:     "logs-select",
+					Selectable: true,
+					StyleFunc: func() core.Style {
+						return core.Style{
+							Padding:        core.Edges{Right: 4, Bottom: 8},
+							Width:          core.Pct(100),
+							SelectionColor: u.pal().Selection,
+						}
+					},
 					Children: []core.Node{list},
 				}},
 			}
@@ -125,7 +135,7 @@ func (u *ui) logsPage() core.Node {
 		},
 	}
 
-	return u.pageRoot("日志", "最新的在最上面，每 2 秒刷新一次；右边「复制」把这一行拿走",
+	return u.pageRoot("日志", "最新的在最上面，每 2 秒刷新一次；正文可以直接拖选（Ctrl+A 全选、Ctrl+C 复制），右边「复制」把这一行拿走",
 		[]core.Node{
 			u.button(fixed("复制全部"), buttonQuiet, func() bool { return len(u.data().logs) == 0 }, u.copyLogs, "logs-copy-all"),
 			u.button(fixed("刷新"), buttonQuiet, nil, u.refresh),

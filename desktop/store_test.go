@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,10 @@ type fixture struct {
 	breezeReady bool
 	// synthBlock 非空时 /api/synthesize 会卡住，用来观察「合成中」这一帧。
 	synthBlock chan struct{}
+	// cloneActive 让 your-tts 报成已启用（克隆音色相关测试用）。
+	cloneActive bool
+	// voices 是参考音频库，导入 / 删除都改它。
+	voices []map[string]any
 	// breezeInstalling 让 breeze 停在「装依赖」这一步：还没开始下权重，
 	// 也就没有百分比，桌面壳得给不确定态进度条。
 	breezeInstalling bool
@@ -36,6 +41,62 @@ func (f *fixture) breezeIsInstalling() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.breezeInstalling
+}
+
+// voiceList 返回参考音频库的副本（默认只有一条）。调用方要持有 f.mu。
+func (f *fixture) voiceListLocked() []map[string]any {
+	if f.voices == nil {
+		return []map[string]any{{
+			"id": "clone-demo.wav", "name": "克隆音色 demo",
+			"path": "C:/data/voices/clone-demo.wav", "size": 64000,
+			"duration_ms": 4200,
+		}}
+	}
+	return append([]map[string]any{}, f.voices...)
+}
+
+func (f *fixture) voiceList() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.voiceListLocked()
+}
+
+func (f *fixture) addVoice(v map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.voices = append([]map[string]any{v}, f.voiceListLocked()...)
+}
+
+func (f *fixture) dropVoice(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	list := f.voiceListLocked()
+	kept := make([]map[string]any, 0, len(list))
+	for _, v := range list {
+		if v["id"] != id {
+			kept = append(kept, v)
+		}
+	}
+	f.voices = kept
+}
+
+// expandCard 展开某张模型卡的详情（默认是收起的，点标题或「详情」按钮展开）。
+func expandCard(t *testing.T, app *nsgotest.App, id string) {
+	t.Helper()
+	app.Press("id:expand-" + id)
+	app.WaitUntil(5*time.Second, func() bool { return app.Query("id:collapse-"+id) != nil })
+}
+
+func (f *fixture) setCloneActive(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cloneActive = on
+}
+
+func (f *fixture) cloneIsActive() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cloneActive
 }
 
 func (f *fixture) breezeIsReady() bool {
@@ -107,14 +168,15 @@ func newFixture(t *testing.T) *fixture {
 					"extras":  []string{"edge"},
 				},
 				map[string]any{
-					"id": "breeze-tts-2", "name": "BreezeTTS 2", "engine": "hf-transformers",
+					"id": "breeze-tts-2", "name": "BreezeTTS 2", "engine": "breeze",
 					"description": "Breeze 语音模型，需要先下权重。",
 					"languages":   []string{"zh"}, "sample_rate": 24000,
 					"voices":  []any{map[string]any{"id": "default", "name": "默认"}},
 					"repo":    "BreezeBlue/Breeze-TTS-2",
 					"runtime": breezeRuntime,
 					"active":  false, "installed": true,
-					"extras":         []string{"torch"},
+					"extras":         []string{"breeze"},
+					"requires_gpu":   true,
 					"weights":        breezeWeights,
 					"weights_cached": f.breezeIsReady(),
 				},
@@ -124,8 +186,9 @@ func newFixture(t *testing.T) *fixture {
 					"languages":   []string{"en", "fr"}, "sample_rate": 16000,
 					"voices":  []any{map[string]any{"id": "default", "name": "默认（需要参考音频）"}},
 					"repo":    "",
-					"runtime": map[string]any{"state": "idle", "updated_at": 0, "voices": []string{}},
-					"active":  false, "installed": false, "weights_cached": true,
+					"clone":   true,
+					"runtime": map[string]any{"state": "running", "updated_at": 0, "voices": []string{"default"}},
+					"active":  f.cloneIsActive(), "installed": f.cloneIsActive(), "weights_cached": true,
 					"extras":    []string{"coqui"},
 					"tags":      []string{"coqui", "zero-shot", "non-commercial"},
 					"size_hint": "约 1.5 GiB（coqui 官方 release zip）",
@@ -208,8 +271,30 @@ func newFixture(t *testing.T) *fixture {
 			"error": "BreezeTTS 2 还不能激活：已下载 1.0 GiB / 2.0 GiB（50%）。先在「模型」页点「继续下载」把权重下完。",
 		})
 	})
+	mux.HandleFunc("/api/voices", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			added := map[string]any{
+				"id": "clone-imported.wav", "name": "imported",
+				"path": "C:/data/voices/clone-imported.wav", "size": 32000,
+			}
+			// 先改状态再记请求：测试一看 requests 就会接着读 /api/voices
+			f.addVoice(added)
+			f.record("POST /api/voices")
+			writeJSON(w, added)
+			return
+		}
+		writeJSON(w, map[string]any{"dir": "C:/data/voices", "voices": f.voiceList()})
+	})
+	mux.HandleFunc("/api/voices/", func(w http.ResponseWriter, r *http.Request) {
+		f.dropVoice(filepath.Base(r.URL.Path))
+		f.record("DELETE " + r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("/api/synthesize", func(w http.ResponseWriter, r *http.Request) {
 		f.record("POST /api/synthesize")
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.record("synth voice=" + str(body["voice"]) + " ref=" + str(body["ref_audio"]))
 		if f.synthBlock != nil {
 			<-f.synthBlock
 		}
@@ -240,6 +325,27 @@ func (f *fixture) seen(line string) bool {
 	return false
 }
 
+// count 数某个请求出现了几次（同一路径可能被连续调用）。
+// str 把 JSON 里可能缺失的字段变成字符串，方便断言。
+func str(v any) string {
+	if text, ok := v.(string); ok {
+		return text
+	}
+	return ""
+}
+
+func (f *fixture) count(line string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, r := range f.requests {
+		if r == line {
+			n++
+		}
+	}
+	return n
+}
+
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
@@ -259,16 +365,12 @@ func TestAgainstFakeBackend(t *testing.T) {
 	app.Find("text:下载权重 → 启用模型 → 去「合成」说话；启用的模型可以同时有好几个")
 
 	app.Press("id:enable-mock")
-	if !f.seen("POST /api/models/mock/activate") {
-		t.Fatal("点「激活」没有发出请求")
-	}
+	app.WaitUntil(5*time.Second, func() bool { return f.seen("POST /api/models/mock/activate") })
 
 	app.Press("text:试听与参数")
 	app.Press("id:synth-sample")
 	app.Press("id:synth-run")
-	if !f.seen("POST /api/synthesize") {
-		t.Fatal("点「合成」没有发出请求")
-	}
+	app.WaitUntil(5*time.Second, func() bool { return f.seen("POST /api/synthesize") })
 	app.WaitFor("text:最近一次合成", 5*time.Second)
 	app.Find("text:1.39 秒")
 	app.Find("text:mock.wav")
@@ -288,6 +390,7 @@ func TestWeightsGate(t *testing.T) {
 
 	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
 	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	expandCard(t, app, "breeze-tts-2")
 
 	// 第一行按「文件数 → 总体积 → 总百分比」，
 	app.Find(`text:/^3.6 文件 · 1.0 GiB /`)
@@ -348,6 +451,7 @@ func TestInstallingShowsProgress(t *testing.T) {
 
 	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
 	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	expandCard(t, app, "breeze-tts-2")
 
 	// 不确定态进度条（同一根条，percent 为 nil）
 	if app.Find("id:weights-bar-breeze-tts-2") == nil {
@@ -387,9 +491,7 @@ func TestSynthPickerOnlyListsEnabled(t *testing.T) {
 	// 选中的模型能直接合成
 	app.Press("id:synth-sample")
 	app.Press("id:synth-run")
-	if !f.seen("POST /api/synthesize") {
-		t.Fatal("已启用模型合成没有发出请求")
-	}
+	app.WaitUntil(5*time.Second, func() bool { return f.seen("POST /api/synthesize") })
 }
 
 // TestSynthesizeShowsProgress 合成期间要有进度条（请求没有百分比，走不确定态）。
@@ -435,8 +537,10 @@ func TestSettingsPageSaves(t *testing.T) {
 
 	app.Press("id:settings-save-settings-models-dir")
 	app.WaitUntil(5*time.Second, func() bool { return f.seen("PUT /api/settings") })
+	// 保存期间按钮会短暂禁用，等它恢复再点「恢复默认」
+	app.WaitUntil(5*time.Second, func() bool { return !app.Find("id:settings-reset").Props.Disabled })
 	app.Press("id:settings-reset")
-	app.WaitUntil(5*time.Second, func() bool { return f.seen("PUT /api/settings") })
+	app.WaitUntil(5*time.Second, func() bool { return f.count("PUT /api/settings") >= 2 })
 }
 
 // TestHistoryPage 生成记录：列出、播放、删除。
@@ -456,9 +560,8 @@ func TestHistoryPage(t *testing.T) {
 	app.Find("text:你好，世界")
 	app.Find("id:history-play-edge-1.mp3")
 	app.Press("id:history-delete-mock-1.wav")
-	if !f.seen("DELETE /api/history/mock-1.wav") {
-		t.Fatal("点「删除」没有发出 DELETE")
-	}
+	// DELETE 是异步发出的，别按「按下即已到」来断言（跑全量测试时会被时序坑）
+	app.WaitUntil(5*time.Second, func() bool { return f.seen("DELETE /api/history/mock-1.wav") })
 }
 
 // TestSpawnDisabled 没有后端时不自动拉起进程，只提示。
@@ -489,4 +592,124 @@ func TestSpawnRealBackend(t *testing.T) {
 	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
 	app.WaitFor("text:Mock 合成器", 3*time.Minute)
 	app.Find("text:后端已就绪")
+}
+
+// TestCloneVoiceOnlyForCloneModels 只有清单里 clone = true 的模型才露出「克隆音色」。
+func TestCloneVoiceOnlyForCloneModels(t *testing.T) {
+	f := newFixture(t)
+	f.setCloneActive(true)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("text:试听与参数")
+	app.WaitFor("id:synth-model", 5*time.Second)
+
+	// 默认选中的是 edge-tts（不能克隆）：没有克隆区
+	app.Find("id:synth-run")
+	if app.Query("id:clone-import") != nil {
+		t.Fatal("不能克隆的模型不该出现克隆区")
+	}
+
+	// 换到 your-tts：出现克隆区 + 参考音频库里的那一条
+	app.Press("id:synth-model")
+	app.Press("id:pick-your-tts")
+	app.WaitFor("id:clone-import", 5*time.Second)
+	app.WaitUntil(5*time.Second, func() bool { return app.Query("id:clone-clone-demo.wav") != nil })
+	app.Find("text:克隆音色 demo（4.2s）")
+}
+
+// TestCloneVoiceSynthesize 选了克隆音色之后：合成请求带 ref_audio、不带内置音色；
+// 换回内置音色则反之。
+func TestCloneVoiceSynthesize(t *testing.T) {
+	f := newFixture(t)
+	f.setCloneActive(true)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("text:试听与参数")
+	app.Press("id:synth-model")
+	app.Press("id:pick-your-tts")
+	app.WaitUntil(5*time.Second, func() bool { return app.Query("id:clone-clone-demo.wav") != nil })
+
+	// 选中参考音频：音色下拉被锁，合成时只带 ref_audio
+	app.Press("id:clone-clone-demo.wav")
+	app.Press("id:synth-sample")
+	app.Press("id:synth-run")
+	app.WaitUntil(5*time.Second, func() bool {
+		return f.seen("synth voice= ref=clone-demo.wav")
+	})
+
+	// 点「不用克隆」：回到内置音色
+	app.Press("id:clone-clear")
+	app.Press("id:synth-run")
+	app.WaitUntil(5*time.Second, func() bool {
+		return f.seen("synth voice=default ref=")
+	})
+}
+
+// TestCloneVoiceImport 桌面壳没有音频选择器：粘贴路径 + 导入，走 POST /api/voices。
+func TestCloneVoiceImport(t *testing.T) {
+	f := newFixture(t)
+	f.setCloneActive(true)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("text:试听与参数")
+	app.Press("id:synth-model")
+	app.Press("id:pick-your-tts")
+	app.WaitFor("id:clone-import", 5*time.Second)
+
+	app.Type("id:clone-path", "D:/ref.wav")
+	app.Press("id:clone-import")
+	app.WaitUntil(5*time.Second, func() bool { return f.seen("POST /api/voices") })
+	// 导入完自动选中刚进来的那条
+	app.WaitUntil(5*time.Second, func() bool { return app.Query("id:clone-clone-imported.wav") != nil })
+
+	app.Press("id:clone-del-clone-imported.wav")
+	app.WaitUntil(5*time.Second, func() bool {
+		return f.seen("DELETE /api/voices/clone-imported.wav")
+	})
+}
+
+// TestModelCardCollapses 模型卡默认收起（只有三行：名字 / 引擎+状态 / 一句话描述），
+// 点标题或「详情」才展开仓库、权重、tags，再点收起。
+func TestModelCardCollapses(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+
+	// 收起时：三行都在，详情里的东西都不在
+	app.Find("text:YourTTS")
+	app.Find("text:多说话人零样本克隆，权重非商用（CC BY-NC-ND 4.0）。")
+	app.Find("id:expand-your-tts")
+	if app.Query("text:non-commercial") != nil {
+		t.Fatal("收起的卡片不该露出 tags")
+	}
+	if app.Query("text:（本地）") != nil {
+		t.Fatal("收起的卡片不该露出仓库行")
+	}
+
+	// 点标题也能展开
+	app.Press("id:toggle-your-tts")
+	app.WaitFor("id:collapse-your-tts", 5*time.Second)
+	app.Find("text:non-commercial")
+	app.Find("text:（本地）")
+
+	// 「收起」再回到三行
+	app.Press("id:collapse-your-tts")
+	app.WaitFor("id:expand-your-tts", 5*time.Second)
+	app.WaitUntil(5*time.Second, func() bool { return app.Query("text:non-commercial") == nil })
 }

@@ -1,11 +1,11 @@
 package main
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/oneo-me/nsgo/core"
 	"github.com/oneo-me/nsgo/nsgotest"
 )
 
@@ -92,6 +92,8 @@ func TestSynthPickerExpands(t *testing.T) {
 func TestModelTagsVisible(t *testing.T) {
 	app := startApp(t)
 	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	// 模型卡默认收起，只有前三行；tags / 体积在详情里
+	expandCard(t, app, "your-tts")
 	app.Find("text:non-commercial")
 	app.Find("text:zero-shot")
 	if app.Query("text:约 1.5 GiB（coqui 官方 release zip）") == nil {
@@ -107,6 +109,35 @@ func TestNavSettingsBelowLogs(t *testing.T) {
 	settings := app.Find("id:nav-settings")
 	if settings.Frame.Origin.Y <= logs.Frame.Origin.Y {
 		t.Fatalf("设置应该在日志下面：logs.Y=%v settings.Y=%v", logs.Frame.Origin.Y, settings.Frame.Origin.Y)
+	}
+}
+
+// TestLogsSelectable 日志正文要能像网页那样拖选复制。
+// nsgo 里文字默认只在「选区」（View.Selectable）内可选，光有 Text 是拖不动的；
+// 而每行右边「复制」按钮的字必须留在选区外，不然全选会拾一堆「复制」进去。
+func TestLogsSelectable(t *testing.T) {
+	app := startApp(t)
+	app.WaitFor("id:nav-logs", 5*time.Second)
+	app.Press("id:nav-logs")
+	app.Settle()
+	app.WaitFor("text:准备完成", 5*time.Second)
+
+	if area := app.Find("id:logs-select"); !area.Props.SelectionArea {
+		t.Fatal("日志这块要包一层 Selectable 的 View，否则拖选不了")
+	}
+
+	labels := app.Query("复制")
+	if len(labels) == 0 {
+		t.Fatal("应该有每行的「复制」按钮")
+	}
+	for _, label := range labels {
+		if label.Props.Selectable != core.SelectableOff {
+			t.Fatal("「复制」按钮的文字不该被拖选进去")
+		}
+	}
+	// 行正文在选区里、用默认的 Auto，选中后高亮用主题的 Selection 色
+	if got := app.Find("text:准备完成"); got.Props.Selectable == core.SelectableOff {
+		t.Fatal("日志正文不能是不可选的")
 	}
 }
 
@@ -128,7 +159,7 @@ func TestLogsCopy(t *testing.T) {
 		t.Fatalf("复制的日志应该带级别列：%q", app.Clipboard)
 	}
 
-	app.Press(fmt.Sprintf("id:logs-copy-%d-0", fixtureLogTs))
+	app.Press("id:logs-copy-" + logLineKey(uint64(fixtureLogTs), "info", "core", "准备完成"))
 	app.Settle()
 	if got := app.Clipboard; strings.Contains(got, "\n") || !strings.Contains(got, "准备完成") {
 		t.Fatalf("单条复制应该是单独一行：%q", got)
