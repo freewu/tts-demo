@@ -197,33 +197,37 @@ func (u *ui) refresh() {
 
 // pickModel 在没选模型时挑一个「能用的」：已启用 > 第一个权重就绪的 > 第一个。
 // 权重没下完的模型选中了也只能换来一次失败，所以不优先选它。
+//
+// 换模型一律走 selectModel：音色要跟着落到新模型的第一个。
 func (u *ui) pickModel(active *string) {
 	if u.model.Get() != "" {
 		if m, ok := u.modelByID(u.model.Get()); !ok || m.Weights.Ready() {
+			// 模型不动，但音色可能还没就位（刚启动、worker 刚报上新音色）
+			u.clampVoice()
 			return
 		}
 		// 之前选的模型权重没了（被删/换版本），落到能用的那个
 	}
 	if active != nil {
 		if m, ok := u.modelByID(*active); ok && m.Weights.Ready() && m.Active {
-			u.model.Set(*active)
+			u.selectModel(*active)
 			return
 		}
 	}
 	for _, m := range u.st.models {
 		if m.Featured && m.Weights.Ready() {
-			u.model.Set(m.ID)
+			u.selectModel(m.ID)
 			return
 		}
 	}
 	for _, m := range u.st.models {
 		if m.Weights.Ready() {
-			u.model.Set(m.ID)
+			u.selectModel(m.ID)
 			return
 		}
 	}
 	if len(u.st.models) > 0 {
-		u.model.Set(u.st.models[0].ID)
+		u.selectModel(u.st.models[0].ID)
 	}
 }
 

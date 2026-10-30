@@ -32,6 +32,9 @@ type fixture struct {
 	// extraModels 是追加在固定四条之后的模型，用来演某些尺寸/文案的极端情况
 	// （比如 external 模型那一大段 blocked_reason）。测试按需临时塞。
 	extraModels []map[string]any
+	// edgeVoices 覆盖 edge-tts 的音色列表，默认只有晓晓：
+	// 用来演「worker 后来报上来一批新音色」。
+	edgeVoices []string
 }
 
 func (f *fixture) setExtraModels(m []map[string]any) {
@@ -44,6 +47,21 @@ func (f *fixture) extraModelsSnapshot() []map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]map[string]any{}, f.extraModels...)
+}
+
+func (f *fixture) setEdgeVoices(ids ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.edgeVoices = ids
+}
+
+func (f *fixture) edgeVoicesNow() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.edgeVoices) == 0 {
+		return []string{"zh-CN-XiaoxiaoNeural"}
+	}
+	return append([]string{}, f.edgeVoices...)
 }
 
 func (f *fixture) setBreezeInstalling(on bool) {
@@ -126,6 +144,14 @@ func (f *fixture) setBreezeReady(ready bool) {
 	f.breezeReady = ready
 }
 
+// edgeVoiceSpecs 把音色 id 包成清单里的样子。
+func edgeVoiceSpecs() []any {
+	return []any{
+		map[string]any{"id": "zh-CN-XiaoxiaoNeural"},
+		map[string]any{"id": "zh-CN-YunxiNeural"},
+	}
+}
+
 // fixtureLogTs 是假后端那条日志的时间戳：固定下来，UI 测试才能按 key 选中那一行。
 const fixtureLogTs int64 = 1735689600000
 
@@ -137,6 +163,7 @@ func newFixture(t *testing.T) *fixture {
 		writeJSON(w, map[string]any{"ok": true, "service": "tts-server", "version": "0.1.0"})
 	})
 	mux.HandleFunc("/api/models", func(w http.ResponseWriter, r *http.Request) {
+		f.record("GET /api/models")
 		breezeWeights := map[string]any{
 			"state": "downloading", "downloaded_bytes": 1073741824,
 			"total_bytes": 2147483648, "files_done": 3, "files_total": 6,
@@ -176,8 +203,8 @@ func newFixture(t *testing.T) *fixture {
 				"homepage":    "https://github.com/rany2/edge-tts",
 				"description": "微软在线语音，需要网络。",
 				"languages":   []string{"zh", "en"}, "sample_rate": 24000,
-				"voices":  []any{map[string]any{"id": "zh-CN-XiaoxiaoNeural"}},
-				"runtime": map[string]any{"state": "running", "updated_at": 0, "voices": []string{"zh-CN-XiaoxiaoNeural"}},
+				"voices":  edgeVoiceSpecs(),
+				"runtime": map[string]any{"state": "running", "updated_at": 0, "voices": f.edgeVoicesNow()},
 				"active":  true, "installed": true, "weights_cached": true,
 				"weights": map[string]any{"state": "ready", "downloaded_bytes": 0, "total_bytes": 0},
 				"extras":  []string{"edge"},
@@ -671,6 +698,101 @@ func TestCloneVoiceSynthesize(t *testing.T) {
 	app.Press("id:synth-run")
 	app.WaitUntil(5*time.Second, func() bool {
 		return f.seen("synth voice=default ref=")
+	})
+}
+
+// TestSynthVoiceFollowsModel 换模型时音色必须跟着换。
+//
+// 之前只有合成页的下拉里切模型才会重算音色：启动时音色是空的，
+// 合成请求里干脆没有 voice 字段，后端用自己的默认音色——听起来就像
+// 「模型换了，声音没换」。
+func TestSynthVoiceFollowsModel(t *testing.T) {
+	f := newFixture(t)
+	f.setCloneActive(true)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("id:nav-synth")
+	app.WaitFor("id:synth-model", 5*time.Second)
+
+	// 启动就落在 edge-tts 上：不用点音色，第一个音色自动就位
+	app.Press("id:synth-sample")
+	app.Press("id:synth-run")
+	app.WaitUntil(5*time.Second, func() bool {
+		return f.seen("synth voice=zh-CN-XiaoxiaoNeural ref=")
+	})
+
+	// 切到 your-tts：音色跟着变成这个模型的第一个
+	app.Press("id:synth-model")
+	app.WaitFor("id:pick-your-tts", 5*time.Second)
+	app.Press("id:pick-your-tts")
+	app.Settle()
+	app.Press("id:synth-run")
+	app.WaitUntil(5*time.Second, func() bool {
+		return f.seen("synth voice=default ref=")
+	})
+}
+
+// TestSynthVoiceChipsFollowModel 合成页那排音色胶囊要跟着模型换。
+//
+// 场景就是用户看到的那一幕：从 edge-tts 切到 your-tts，模型名变了、
+// 克隆区也出来了，可音色还挂着 edge-tts 的 zh-CN-XiaoxiaoNeural——
+// 因为那排胶囊是 Show 里拼死的静态节点，Show 只在条件翻转时重建，
+// 换模型时条件一直为真，列表就冻在旧模型上了。
+func TestSynthVoiceChipsFollowModel(t *testing.T) {
+	f := newFixture(t)
+	f.setCloneActive(true)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("id:nav-synth")
+	app.WaitFor("id:synth-model", 5*time.Second)
+	app.Find("text:zh-CN-XiaoxiaoNeural")
+
+	app.Press("id:synth-model")
+	app.WaitFor("id:pick-your-tts", 5*time.Second)
+	app.Press("id:pick-your-tts")
+	app.Settle()
+	if app.Query("text:zh-CN-XiaoxiaoNeural") != nil {
+		t.Fatal("切到 your-tts 之后不该还挂着 edge-tts 的音色")
+	}
+	app.Find("text:default")
+
+	// 切回来也得跟着回去
+	app.Press("id:synth-model")
+	app.WaitFor("id:pick-edge-tts", 5*time.Second)
+	app.Press("id:pick-edge-tts")
+	app.Settle()
+	app.Find("text:zh-CN-XiaoxiaoNeural")
+}
+
+// TestSynthVoiceClampsOnRefresh 模型没换、但它报上来的音色变了：
+// 旧音色已经不在这份列表里，得落回第一个，不能拿着一个不存在的音色去合成。
+func TestSynthVoiceClampsOnRefresh(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("id:nav-synth")
+	app.WaitFor("id:synth-model", 5*time.Second)
+
+	// worker 后来只报了一个别的音色（晓晓没了）；轮询 2s 一次，等它自己刷新
+	f.setEdgeVoices("zh-CN-YunxiNeural")
+	app.WaitUntil(10*time.Second, func() bool { return app.Query("text:zh-CN-YunxiNeural") != nil })
+
+	app.Press("id:synth-sample")
+	app.Press("id:synth-run")
+	app.WaitUntil(5*time.Second, func() bool {
+		return f.seen("synth voice=zh-CN-YunxiNeural ref=")
 	})
 }
 

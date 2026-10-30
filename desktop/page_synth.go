@@ -79,7 +79,7 @@ func (u *ui) modelPicker() core.Node {
 					TestID:   "pick-" + id,
 					Selected: selected,
 					OnPress: func(core.PressEvent) {
-						u.pickVoiceFor(id)
+						u.selectModel(id)
 						u.pickOpen.Set(false)
 					},
 					StyleFunc: func() core.Style {
@@ -207,45 +207,67 @@ func (u *ui) selectedReady() bool {
 	return m.Active && m.Weights.Ready()
 }
 
-// pickVoiceFor 切模型时顺手把音色重置成该模型的第一个。
-func (u *ui) pickVoiceFor(id string) {
-	u.model.Set(id)
-	u.voice.Set("")
-	for _, m := range u.st.models {
-		if m.ID != id {
-			continue
-		}
-		voices := m.Runtime.Voices
-		if len(voices) == 0 {
-			for _, v := range m.Voices {
-				voices = append(voices, v.ID)
-			}
-		}
-		if len(voices) > 0 {
-			u.voice.Set(voices[0])
-		}
+// voiceIDs 是模型的音色 id 列表：worker 报上来的优先，其次清单里写的。
+func voiceIDs(m ModelInfo) []string {
+	if len(m.Runtime.Voices) > 0 {
+		return m.Runtime.Voices
 	}
+	out := make([]string, 0, len(m.Voices))
+	for _, v := range m.Voices {
+		out = append(out, v.ID)
+	}
+	return out
 }
 
 // voicesOf 返回当前模型的音色 id 列表。
 func (u *ui) voicesOf() []string {
 	// 读一下 rev，模型列表晚到时列表也能刷新。
 	u.rev.Get()
-	id := u.model.Get()
-	for _, m := range u.st.models {
-		if m.ID != id {
-			continue
-		}
-		if len(m.Runtime.Voices) > 0 {
-			return m.Runtime.Voices
-		}
-		out := make([]string, 0, len(m.Voices))
-		for _, v := range m.Voices {
-			out = append(out, v.ID)
-		}
-		return out
+	if m, ok := u.modelByID(u.model.Get()); ok {
+		return voiceIDs(m)
 	}
 	return nil
+}
+
+// selectModel 切模型：音色必须跟着落到新模型的第一个。
+// 留着旧模型的音色名去合成，后端不认，听起来就跟没换模型一样。
+func (u *ui) selectModel(id string) {
+	u.model.Set(id)
+	u.voice.Set(u.firstVoiceOf(id))
+}
+
+// firstVoiceOf 返回某个模型的第一个音色（这个模型没有音色时是空串）。
+func (u *ui) firstVoiceOf(id string) string {
+	m, ok := u.modelByID(id)
+	if !ok {
+		return ""
+	}
+	if voices := voiceIDs(m); len(voices) > 0 {
+		return voices[0]
+	}
+	return ""
+}
+
+// clampVoice 让音色跟当前模型对得上：空串、或者不在当前模型的列表里，就落回第一个。
+//
+// 启动时（音色还是空集）、模型列表刷新、worker 报上新音色都走这里：
+// 之前只有在合成页的下拉里切模型才会重算音色，别处换掉模型（重启恢复、
+// 列表刷新后落到另一个）音色就还是旧的，看着像模型没生效。
+func (u *ui) clampVoice() {
+	cur := u.voice.Get()
+	voices := u.voicesOf()
+	if len(voices) == 0 {
+		if cur != "" {
+			u.voice.Set("")
+		}
+		return
+	}
+	for _, id := range voices {
+		if id == cur {
+			return
+		}
+	}
+	u.voice.Set(voices[0])
 }
 
 // cloneChips 是参考音频库的横向列表：点一下就用这条克隆音色，右边带个删除。
@@ -350,43 +372,46 @@ func (u *ui) synthForm() core.Node {
 	voiceChips := core.Show{
 		When: func() bool { return len(u.voicesOf()) > 0 },
 		Then: func(*core.Scope) core.Node {
-			chips := make([]core.Node, 0, 6)
-			chips = append(chips, u.muted(fixed("音色"), 12))
-			for _, id := range u.voicesOf() {
-				name := id
-				selected := func() bool { return u.voice.Get() == name }
-				chips = append(chips, base.Button{
-					Selected: selected,
-					OnPress:  func(core.PressEvent) { u.voice.Set(name) },
-					StyleFunc: func() core.Style {
-						p := u.pal()
-						s := core.Style{
-							Padding:      core.Symmetric(4, 10),
-							CornerRadius: 7,
-							BorderWidth:  1,
-							BorderColor:  p.Border,
-							Background:   p.Background,
-							Hover:        &core.Style{Background: p.SurfaceHover},
-						}
-						if selected() {
-							s.BorderColor = p.Accent
-							s.Background = p.Accent.Faded(0.14)
-						}
-						return s
-					},
-					Children: []core.Node{core.Text{
-						ContentFunc: fixed(name),
+			// 音色列表跟着模型走，必须用 core.Each：Show 只在条件翻转时重建，
+			// 换模型时条件一直为真，拼成静态节点的话列表就“冻”在旧模型上了。
+			chips := core.Each(
+				u.voicesOf,
+				func(id string) string { return id },
+				func(_ *core.Scope, item func() string, _ func() int) core.Node {
+					name := func() string { return item() }
+					selected := func() bool { return u.voice.Get() == name() }
+					return base.Button{
+						Selected: selected,
+						OnPress:  func(core.PressEvent) { u.voice.Set(name()) },
 						StyleFunc: func() core.Style {
-							c := u.pal().TextMuted
-							if selected() {
-								c = u.pal().Accent
+							p := u.pal()
+							s := core.Style{
+								Padding:      core.Symmetric(4, 10),
+								CornerRadius: 7,
+								BorderWidth:  1,
+								BorderColor:  p.Border,
+								Background:   p.Background,
+								Hover:        &core.Style{Background: p.SurfaceHover},
 							}
-							return core.Style{FontSize: 12, Color: c}
+							if selected() {
+								s.BorderColor = p.Accent
+								s.Background = p.Accent.Faded(0.14)
+							}
+							return s
 						},
-					}},
+						Children: []core.Node{core.Text{
+							ContentFunc: name,
+							StyleFunc: func() core.Style {
+								c := u.pal().TextMuted
+								if selected() {
+									c = u.pal().Accent
+								}
+								return core.Style{FontSize: 12, Color: c}
+							},
+						}},
+					}
 				})
-			}
-			return row(6, chips...)
+			return row(6, append([]core.Node{u.muted(fixed("音色"), 12)}, chips)...)
 		},
 	}
 
