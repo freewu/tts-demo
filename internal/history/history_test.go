@@ -32,7 +32,7 @@ func writeAudio(t *testing.T, dir, name string, payload string, at time.Time) st
 
 func TestRecordThenList(t *testing.T) {
 	p := newPaths(t)
-	audio := writeAudio(t, p.OutDir(), "mock-1.wav", "RIFF....", time.Now())
+	audio := writeAudio(t, p.OutDir(), "kokoro-82m-1.wav", "RIFF....", time.Now())
 
 	model, voice, text := "kokoro-82m", "zf_xiaoxiao", "你好"
 	rate := uint32(24000)
@@ -49,7 +49,7 @@ func TestRecordThenList(t *testing.T) {
 		t.Fatalf("生成记录应该有 1 条，实际 %d", len(list))
 	}
 	entry := list[0]
-	if entry.File != "mock-1.wav" || entry.AudioURL != "/audio/mock-1.wav" {
+	if entry.File != "kokoro-82m-1.wav" || entry.AudioURL != "/audio/kokoro-82m-1.wav" {
 		t.Fatalf("条目字段不对：%+v", entry)
 	}
 	if entry.Bytes != uint64(len("RIFF....")) {
@@ -111,12 +111,12 @@ func TestListOnMissingDir(t *testing.T) {
 
 func TestRemoveDeletesAudioAndSidecar(t *testing.T) {
 	p := newPaths(t)
-	audio := writeAudio(t, p.OutDir(), "mock-1.wav", "a", time.Now())
+	audio := writeAudio(t, p.OutDir(), "kokoro-82m-1.wav", "a", time.Now())
 	if err := os.WriteFile(Sidecar(audio), []byte("{}"), 0o644); err != nil {
 		t.Fatalf("写 sidecar: %v", err)
 	}
 
-	if err := Remove(p, "mock-1.wav"); err != nil {
+	if err := Remove(p, "kokoro-82m-1.wav"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	if _, err := os.Stat(audio); !os.IsNotExist(err) {
@@ -126,7 +126,7 @@ func TestRemoveDeletesAudioAndSidecar(t *testing.T) {
 		t.Fatal("sidecar 没删掉")
 	}
 	// 再删一次不报错（幂等）
-	if err := Remove(p, "mock-1.wav"); err != nil {
+	if err := Remove(p, "kokoro-82m-1.wav"); err != nil {
 		t.Fatalf("重复删应该成功：%v", err)
 	}
 }
