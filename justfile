@@ -51,7 +51,7 @@ web-reinstall:
 env:
     {{CLI}} env --setup
 
-# 只为某个模型安装依赖，例如 just env-model mock
+# 只为某个模型安装依赖，例如 just env-model kokoro-82m
 env-model model:
     {{CLI}} env --setup --model {{model}}
 
@@ -107,9 +107,10 @@ activate model:
 deactivate model="":
     {{CLI}} deactivate {{model}}
 
-# 合成一句话：just say "你好" mock formant 1.0
-say text model="mock" voice="formant" speed="1.0" out="out.wav":
-    {{CLI}} say "{{text}}" --model {{model}} --voice {{voice}} --speed {{speed}} -o {{out}}
+# 合成一句话：just say "你好" kokoro-82m zf_xiaoxiao 1.0
+# model 不填就用「当前启用的」那个模型
+say text model="" voice="" speed="1.0" out="out.wav":
+    {{CLI}} say "{{text}}" {{ if model != "" { "--model " + model } else { "" } }} {{ if voice != "" { "--voice " + voice } else { "" } }} --speed {{speed}} -o {{out}}
 
 # 生成记录：just history  /  just history --delete out.wav
 history *ARGS:

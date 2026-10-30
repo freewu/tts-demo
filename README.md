@@ -7,7 +7,9 @@
 - worker 以 JSONL 子进程协议运行，模型崩溃不会带崩主进程，切换模型 = 换一个 worker。
 - 内置管理的模型：CPU 就能跑的 `hexgrad/Kokoro-82M`、`2Noise/ChatTTS`、`Qwen/Qwen3-TTS`、`coqui/XTTS-v2`，
   需要 NVIDIA 显卡的 `BreezeBlue/Breeze-TTS-2`（`breeze` 引擎：权重 + 官方推理代码，见下文），
-  在线零权重的 `edge-tts`（只在 Windows 上出现），以及用来离线验证链路的 `mock`。
+  在线零权重的 `edge-tts`（只在 Windows 上出现）。
+- 每张卡右上角有「官网」按钮，直接跳到模型的项目页 / Hub 页面；模型多了可以按
+  「已启用 / 权重就绪 / 还没下完 / 本机不可用 / 可克隆」筛，胶囊上带数量。
   另外登记了两个「本应用跑不了但值得知道」的模型（`IndexTTS 2` / `Fish Speech S2 Pro`），见「外部模型」。
 
 ```
@@ -58,7 +60,7 @@
 ├── python/                     # 内置 worker 源码（`go:embed` 打进二进制）
 │   └── tts_worker/
 │       ├── protocol.py         # JSONL 协议（stdout 防护）
-│       ├── engines/            # mock / edge / hf-transformers
+│       ├── engines/            # edge / hf-transformers
 │       └── hub_utils.py        # HF_ENDPOINT、快照下载、音色提取
 └── web/                        # React 前端
 ```
@@ -110,7 +112,7 @@ just dev
 只想先看看效果、不下载任何模型：
 
 ```bash
-just say "你好，这是 Mock 引擎" mock formant 1.0 out.wav
+just say "你好，我是 Kokoro" kokoro-82m zf_xiaoxiao
 just server        # 打开 http://127.0.0.1:8848
 ```
 
@@ -128,7 +130,7 @@ just web-build       # 构建前端到 web/dist
 just web-reinstall   # 重装前端依赖（换平台后必做）
 just doctor          # 环境自检
 just env             # 创建 python 环境（默认装所有 extras）
-just env-model mock  # 只为某个模型装依赖
+just env-model kokoro-82m  # 只为某个模型装依赖
 just list            # 列出模型及状态
 just prepare breeze-tts-2
 just activate breeze-tts-2
@@ -141,7 +143,7 @@ just check           # gofmt + go vet + go test + python + 前端 + 桌面壳
 
 ## 模型
 
-`config/models.toml` 是唯一事实来源，内置十条：
+`config/models.toml` 是唯一事实来源，内置九条：
 
 | id | 引擎 | 说明 |
 | --- | --- | --- |
@@ -154,13 +156,12 @@ just check           # gofmt + go vet + go test + python + 前端 + 桌面壳
 | `edge-tts` | `edge` | 微软 Edge 在线语音，零权重、需要联网；**只在 Windows 上出现** |
 | `indextts-2` | `external` | `IndexTeam/IndexTTS-2`，情感可控克隆；只登记元数据 + 官方命令，**必须用官方仓库单独跑** |
 | `fish-s2-pro` | `external` | `fishaudio/s2-pro`，Dual-AR + 80 语言；**gated 权重 + 只支持 NVIDIA（SGLang）**，只登记元数据 |
-| `mock` | `mock` | 纯 Python 正弦/共振峰，离线自测全链路 |
 
 克隆音色（参考音频）用清单里的 `clone = true` 打开：`xtts-v2` / `your-tts` / `chattts` /
 `qwen3-tts`（要换成 `...-Base` 变体才是真克隆）/ `breeze-tts-2`。合成页会多出「克隆音色」一行，
 参考音频存在数据目录的 `voices/` 下，所有能克隆的模型共用（详见「克隆音色」一节）。
 
-两条「只在特定环境出现」的规则：
+两条「只在特定环境出现」的规则（另有一条 `hidden = true`：清单里存在、按 id 能调，但不进模型列表）：
 
 * `platforms = ["windows"]`：清单级开关，`edge-tts` 只在 Windows 上被加载，别的系统连列表里都看不到；
 * `requires_gpu = true`：本机探测不到 CUDA 时，卡片直接显示「本机不可用」+ 原因，按钮禁用，
@@ -379,7 +380,7 @@ Go 侧聚合成 `/api/models` 里每个模型的 `weights` 字段，三端（Web
   只看缓存目录存在会在下载中断时误判，之前就是这么踩的。
 - 未就绪时模型卡**没有「启用」按钮**（不是禁用，是压根不渲染），后端 `POST /api/models/{id}/activate`
   也返回 **409**，消息里带上「已下载 1.2 GiB / 2.8 GiB（42%），先点下载把权重下完」；
-  `mock`/`edge-tts` 这类没有权重的模型直接算就绪。
+  `edge-tts` / `your-tts` 这类没有 HF 仓库的模型直接算就绪。
 - 下载中断不用重下：huggingface_hub 的 `.incomplete` 文件会续传，UI 上按钮变成「继续下载」，
   进度条读的还是磁盘实际字节。
 - 装依赖那一步没有百分比（`pip` 只吐行日志），卡片上照样有一条**不确定态进度条**（半透明满格），
@@ -441,7 +442,7 @@ wav / mp3 都能放 —— 以前用 `Media.SoundPlayer` 只认 wav，edge-tts �
 
 ```bash
 curl -s localhost:8848/api/synthesize -H 'content-type: application/json' \
-  -d '{"model":"mock","text":"你好","voice":"formant","speed":1.0}'
+  -d '{"model":"edge-tts","text":"你好","voice":"zh-CN-XiaoxiaoNeural","speed":1.0}'
 
 # 克隆音色：先把参考音频传进库，拿到的 id 当作 ref_audio 用
 curl -s localhost:8848/api/voices -F 'file=@ref.wav'
@@ -460,7 +461,7 @@ tts activate <model>        # 启用模型（可同时启用多个）
 tts settings --models-dir D:\tts-models --out-dir D:\tts-out
 tts history --limit 20      # 生成记录
 tts deactivate [<model>]
-tts say "文本" --model mock --voice formant --speed 1.0 -o out.wav
+tts say "文本" --model kokoro-82m --voice zf_xiaoxiao --speed 1.0 -o out.wav  # 不写 --model 就用当前启用的
 tts say "文本" --model xtts-v2 --ref-audio clone-0123456789ab.wav   # 克隆音色
 tts serve --port 8848
 ```
@@ -599,7 +600,7 @@ Toast（`Position: Fixed`，不占布局，可手动关）。
 - `IndexTTS 2` / `Fish Speech S2 Pro` 只用 `external` 引擎登记元数据：本应用不下载也不运行，
   点按钮只会给出官方跑法与限制（IndexTTS 要 python < 3.12，Fish 是 gated + 只支持 SGLang/NVIDIA）。
 - `edge-tts` 带 `platforms = ["windows"]`：非 Windows 平台连模型列表里都不会出现。
-- `hf` extras 会拉起 `torch`，首次安装体积较大（建议先 `just env-model mock` 验证链路）。
+- `hf` extras 会拉起 `torch`，首次安装体积较大（建议先 `just env-model edge-tts` 验证链路，它零权重）。
 - 中文表格在等宽终端里可能对不齐（CJK 宽度问题），不影响功能。
 - 主动取消下载还没有实现：中途关掉应用，下次「继续下载」会从 `.incomplete` 断点续传。
 - 单文件下载是一路串行的（为了把文件名/单文件进度报准）；大仓库的多文件并行暂未使用。

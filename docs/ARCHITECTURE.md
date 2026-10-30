@@ -138,7 +138,6 @@ desktop: 粘贴绝对路径 + 导入      ┴→ POST /api/voices ─→ core.Sa
 
 ## 引擎抽象（python/tts_worker/engines）
 
-- `mock`：纯 Python 生成正弦/共振峰，零依赖，CI 与离线验证用。
 - `edge`：`edge-tts`，在线合成，零权重。
 - `hf-transformers`：`huggingface_hub` 下载快照 + `transformers` 加载，多策略探测推理接口。
   下载完成时会跑一次架构预检（`hf.arch_problem()`：读快照 `config.json` 的 `model_type`，
