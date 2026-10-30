@@ -11,14 +11,15 @@ import (
 // FileSink 把事件按天写进 `<dir>/yyyy-mm-dd.log`。
 //
 // 每行和日志页看到的一样：`2026-10-30 00:41:39  info  core  数据目录：...`。
-// 文件按事件自己的时间戳分天（跨天自动换文件），一行一次 write，
-// 不缓冲：进程被 kill 也只会丢掉最后没写的那条。
+// 文件按事件自己的时间戳分天（跳天自然就写新文件）。
+//
+// **写完就关**：Windows 上「正在被打开的文件」删不掉，常驻一个句柄会让
+// 删数据目录 / 测试 TempDir 报「文件正被另一个进程使用」。日志量本来不大
+// （相同内容的进度事件还会去重），一次 open/append/close 完全够。
 type FileSink struct {
 	dir string
 
-	mu   sync.Mutex
-	day  string
-	file *os.File
+	mu sync.Mutex
 	// last 记每个 (source, stage) 上一次写的进度内容：一模一样的不重复写，
 	// 免得下载时一天几千行「42% / 43%」把真日志淹了。
 	last map[string]string
@@ -66,37 +67,20 @@ func (s *FileSink) Write(ev Event) {
 	s.append(at, text)
 }
 
-// append 把一行落到 at 那天的文件里（必要时换文件）。
+// append 把一行落到 at 那天的文件里。
 func (s *FileSink) append(at time.Time, text string) {
-	day := at.Format("2006-01-02")
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.file == nil || s.day != day {
-		if s.file != nil {
-			_ = s.file.Close()
-			s.file, s.day = nil, ""
-		}
-		file, err := os.OpenFile(s.File(at), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if err != nil {
-			return
-		}
-		s.file, s.day = file, day
+	file, err := os.OpenFile(s.File(at), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
 	}
-	_, _ = s.file.WriteString(at.Format("2006-01-02 15:04:05") + "  " + text + "\n")
+	// 一行一次 WriteString（O_APPEND 保证不穿插），然后立刻关：
+	// 进程被 kill 也只会丢掉正在写的这一条，不留下常驻句柄
+	_, _ = file.WriteString(at.Format("2006-01-02 15:04:05") + "  " + text + "\n")
+	_ = file.Close()
 }
 
-// Close 关掉当前文件（进程退出时用得上；不调也不会丢已写的行）。
-func (s *FileSink) Close() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.file == nil {
-		return nil
-	}
-	err := s.file.Close()
-	s.file, s.day = nil, ""
-	return err
-}
+// Close 兼容旧调用：现在每条都写完就关，没有常驻文件要关。
+func (s *FileSink) Close() error { return nil }
 
 // Line 把一条事件写成一行的样子：级别、来源、内容三列，和日志页同款。
 // ok 为 false 表示这类事件不落地（目前没有）。

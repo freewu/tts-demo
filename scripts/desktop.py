@@ -32,25 +32,7 @@ import goutil  # noqa: E402
 
 
 def _wsl() -> bool:
-    if os.name == "nt":
-        return False
-    try:
-        return "microsoft" in Path("/proc/version").read_text(encoding="utf-8", errors="ignore").lower()
-    except OSError:
-        return False
-
-
-def _windows_path(path: Path) -> str:
-    """把 WSL 路径翻成 Windows 路径（cmd.exe 只认后者）。"""
-    try:
-        out = subprocess.run(
-            ["wslpath", "-w", str(path)], capture_output=True, text=True, timeout=10, check=True
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError) as exc:
-        sys.exit(f"wslpath 翻译路径失败：{exc}")
-    if not out:
-        sys.exit(f"wslpath 翻译路径为空：{path}")
-    return out
+    return goutil.wsl()
 
 
 def _run(argv: list[str]) -> int:
@@ -58,45 +40,22 @@ def _run(argv: list[str]) -> int:
     return subprocess.call(argv, cwd=str(DESKTOP))
 
 
-def _windows_go(args: list[str]) -> int:
-    """通过 cmd.exe 调用 Windows 侧的 go（WSL 专用）。
-
-    参数里可能带空格（-ldflags "-s -w -H=windowsgui"），而 cmd.exe 只吃一条
-    命令行字符串，`/c` 里再套引号会被吃掉几个。所以落一个临时 .cmd 批处理，
-    让 cmd 自己去解析，省掉所有转义问题。
-    """
-    wd = _windows_path(DESKTOP)
-    tmp_dir = ROOT / ".tmp"
-    tmp_dir.mkdir(exist_ok=True)
-    script = tmp_dir / "go-run.cmd"
-    body = "\r\n".join(
-        ["@echo off", f"cd /d {wd}"] + [GO + " " + " ".join(_cmd_quote(a) for a in args), ""]
-    )
-    script.write_text(body, encoding="utf-8")
-    try:
-        return _run(["cmd.exe", "/c", _windows_path(script)])
-    finally:
-        script.unlink(missing_ok=True)
-
-
-def _cmd_quote(arg: str) -> str:
-    return f'"{arg}"' if (" " in arg or "\t" in arg) else arg
+def _windows_path(path: Path) -> str:
+    return goutil.windows_path(path)
 
 
 def go(args: list[str]) -> int:
-    if _wsl():
-        return _windows_go(args)
-    return _run([GO] + args)
+    """在 desktop/ 里跑 go。
+
+    WSL 下转给 cmd.exe 里的 Windows Go（批处理 + 转义全部由 goutil 处理），
+    其它平台直接透传 —— 以前这里自带一份，两处都得改，索性收敛到 goutil。
+    """
+    return goutil.go(args, cwd=DESKTOP)
 
 
 def _gofmt() -> int:
     """gofmt -l . 必须为空。"""
-    if _wsl():
-        argv = ["cmd.exe", "/c", f"cd /d {_windows_path(DESKTOP)} && gofmt -l ."]
-    else:
-        argv = ["gofmt", "-l", "."]
-    print("+ " + " ".join(argv), flush=True)
-    proc = subprocess.run(argv, cwd=str(DESKTOP), capture_output=True, text=True)
+    proc = goutil.capture(["gofmt", "-l", "."], cwd=DESKTOP)
     if proc.returncode != 0:
         sys.stderr.write(proc.stderr)
         return proc.returncode

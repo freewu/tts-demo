@@ -210,6 +210,23 @@ func TestFileSinkSkipsRepeatedProgress(t *testing.T) {
 
 func floatPtr(value float64) *float64 { return &value }
 
+// TestFileSinkDoesNotHoldFileOpen 盯的是 Windows：写日志时把文件一直开着，
+// 用户就删不掉数据目录（测试里是 TempDir 清理失败）。写完就该放手。
+func TestFileSinkDoesNotHoldFileOpen(t *testing.T) {
+	sink, err := NewFileSink(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileSink: %v", err)
+	}
+	sink.Write(Event{Type: TypeLog, Ts: time.Now().UnixMilli(), Source: "core", Level: "info", Message: strPtr("写完就该关")})
+
+	path := sink.File(time.Now())
+	if _, err := os.ReadFile(path); err != nil {
+		t.Fatalf("日志没写出去：%v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("日志文件应该能直接删（没常驻句柄）：%v", err)
+	}
+}
 func messages(list []Event) []string {
 	out := make([]string, 0, len(list))
 	for _, ev := range list {

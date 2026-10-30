@@ -10,10 +10,12 @@ Windows 与原生 Linux/macOS 直接透传。
 
 from __future__ import annotations
 
+import itertools
 import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,15 +54,22 @@ def _cmd_quote(arg: str) -> str:
     return f'"{arg}"' if (" " in arg or "\t" in arg) else arg
 
 
+_seq = itertools.count()
+
+
 def _windows_run(cwd: Path, args: list[str], capture: bool = False) -> int | subprocess.CompletedProcess[str]:
     """通过 cmd.exe 跑一条命令（WSL 专用）。
 
     cmd.exe 只吃一条命令行字符串，`/c` 里再套引号会被吃掉几个，
     所以落一个临时 .cmd 批处理让 cmd 自己解析，省掉所有转义问题。
+
+    文件名带 pid + 自增序号：`just check` 会连着跑好几条 go 命令，
+    同名文件「删完立刻重建」时 Windows 侧的删除是延迟生效的，
+    重建出来的脚本会被它顺手删掉，cmd.exe 就报「不是内部或外部命令」。
     """
     tmp_dir = ROOT / ".tmp"
     tmp_dir.mkdir(exist_ok=True)
-    script = tmp_dir / "go-run.cmd"
+    script = tmp_dir / f"go-run-{os.getpid()}-{next(_seq)}.cmd"
     body = "\r\n".join(
         ["@echo off", f"cd /d {windows_path(cwd)}"]
         + [args[0] + " " + " ".join(_cmd_quote(a) for a in args[1:]), ""]
@@ -76,6 +85,14 @@ def _windows_run(cwd: Path, args: list[str], capture: bool = False) -> int | sub
         return subprocess.call(["cmd.exe", "/c", windows_path(script)])
     finally:
         script.unlink(missing_ok=True)
+        # 之前崩掉的进程可能留下同名族文件，超过一天的一并扫掉（失败无所谓）
+        for stale in tmp_dir.glob("go-run-*.cmd"):
+            if stale != script:
+                try:
+                    if time.time() - stale.stat().st_mtime > 86400:
+                        stale.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def run(args: list[str], cwd: Path | None = None) -> int:
