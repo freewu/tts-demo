@@ -165,6 +165,18 @@ export default function ModelCard({
         </div>
         <div className="card-head-right">
           <span className={`dot dot-${state}`} title={STATE_LABEL[state] ?? state} />
+          {/* 官网 / 项目页：清单里没写后端会按 HF 仓库拼，两边都空就不露 */}
+          {model.homepage && (
+            <a
+              className="btn ghost btn-mini"
+              href={model.homepage}
+              target="_blank"
+              rel="noreferrer noopener"
+              title={`打开 ${model.homepage}`}
+            >
+              官网
+            </a>
+          )}
           {power}
         </div>
       </header>
@@ -245,6 +257,15 @@ export default function ModelCard({
                       : "点「下载」会先装依赖再下载权重；下完才能启用。")}
                 </p>
               )}
+            </div>
+          )}
+
+          {model.homepage && (
+            <div className="homepage-line">
+              <span className="muted small">官网</span>
+              <a href={model.homepage} target="_blank" rel="noreferrer noopener">
+                {model.homepage}
+              </a>
             </div>
           )}
 

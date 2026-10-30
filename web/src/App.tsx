@@ -10,6 +10,35 @@ import type { AppEvent, EnvStatus, GpuInfo, ModelInfo } from "./types";
 
 const MAX_EVENTS = 400;
 
+// 模型列表的筛选维度（与 NSGo 桌面壳保持一致）。
+type ModelFilter = "all" | "active" | "ready" | "missing" | "blocked" | "clone";
+
+const FILTERS: { id: ModelFilter; label: string }[] = [
+  { id: "all", label: "全部" },
+  { id: "active", label: "已启用" },
+  { id: "ready", label: "权重就绪" },
+  { id: "missing", label: "还没下完" },
+  { id: "blocked", label: "本机不可用" },
+  { id: "clone", label: "可克隆" },
+];
+
+function matchFilter(model: ModelInfo, filter: ModelFilter): boolean {
+  switch (filter) {
+    case "active":
+      return model.active;
+    case "ready":
+      return model.weights?.state === "ready";
+    case "missing":
+      return model.weights?.state !== "ready";
+    case "blocked":
+      return Boolean(model.blocked_reason);
+    case "clone":
+      return Boolean(model.clone);
+    default:
+      return true;
+  }
+}
+
 export default function App() {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [env, setEnv] = useState<EnvStatus | null>(null);
@@ -21,6 +50,7 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [showPython, setShowPython] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [filter, setFilter] = useState<ModelFilter>("all");
   // 每次合成成功 +1，让「生成记录」重新拉一遍
   const [historyRevision, setHistoryRevision] = useState(0);
 
@@ -114,6 +144,18 @@ export default function App() {
     return sorted;
   }, [models]);
 
+  // 每个筛选维度下有多少个（胶囊上直接显示，不用点进去才知道）
+  const counts = useMemo(() => {
+    const out = {} as Record<ModelFilter, number>;
+    for (const f of FILTERS) out[f.id] = models.filter((m) => matchFilter(m, f.id)).length;
+    return out;
+  }, [models]);
+
+  const shown = useMemo(
+    () => featured.filter((m) => matchFilter(m, filter)),
+    [featured, filter],
+  );
+
   return (
     <div className="app">
       <header className="topbar">
@@ -166,7 +208,23 @@ export default function App() {
         <section className="models">
           <div className="section-head">
             <h2>模型</h2>
-            <span className="muted small">{models.length} 个已注册</span>
+            <span className="muted small">
+              {filter === "all"
+                ? `共 ${models.length} 个模型`
+                : `${FILTERS.find((f) => f.id === filter)?.label} · 显示 ${shown.length} / 共 ${models.length} 个模型`}
+            </span>
+          </div>
+          <div className="filters" role="group" aria-label="模型筛选">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                className={`chip chip-btn ${filter === f.id ? "chip-on" : ""}`}
+                aria-pressed={filter === f.id}
+                onClick={() => setFilter(f.id)}
+              >
+                {f.label} {counts[f.id]}
+              </button>
+            ))}
           </div>
           {gpu && gpu.known && !gpu.available && (
             <div className="alert alert-inline">
@@ -174,7 +232,12 @@ export default function App() {
             </div>
           )}
           {!loaded && <div className="muted">加载中…</div>}
-          {featured.map((model) => (
+          {loaded && shown.length === 0 && (
+            <div className="card muted">
+              没有「{FILTERS.find((f) => f.id === filter)?.label}」的模型，换个筛选条件看看。
+            </div>
+          )}
+          {shown.map((model) => (
             <ModelCard
               key={model.id}
               model={model}

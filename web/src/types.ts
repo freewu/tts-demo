@@ -67,6 +67,10 @@ export interface ModelInfo {
   name: string;
   engine: string;
   repo: string;
+  /** 官网 / 项目页（后端已按 repo 补全，空字符串 = 真的没有入口） */
+  homepage: string;
+  /** 只存在于清单、不进模型列表（自测 / 占位模型用） */
+  hidden?: boolean;
   description: string;
   languages: string[];
   voices: Voice[];
