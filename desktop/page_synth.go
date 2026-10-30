@@ -442,9 +442,15 @@ func (u *ui) synthForm() core.Node {
 					row(6,
 						core.View{
 							Style:    core.Style{FlexGrow: 1},
-							Children: []core.Node{u.input(u.clonePath, "音频文件的完整路径（例如 D:/ref.wav），或用下面的按钮上传", false, 0, "clone-path")},
+							Children: []core.Node{u.input(u.clonePath, "音频文件的完整路径（例如 D:/ref.wav），或点右边的「选择音频文件…」", false, 0, "clone-path")},
 						},
-						u.button(fixed("导入本机文件"), buttonQuiet, nil, u.importClone, "clone-import"),
+						u.button(func() string {
+							if u.picking.Get() {
+								return "选择中…"
+							}
+							return "选择音频文件…"
+						}, buttonPrimary, func() bool { return u.picking.Get() }, u.pickClone, "clone-pick"),
+						u.button(fixed("导入路径"), buttonQuiet, nil, u.importClone, "clone-import"),
 						u.button(fixed("打开目录"), buttonQuiet, func() bool {
 							return u.data().cloneAt == ""
 						}, func() {
@@ -466,7 +472,7 @@ func (u *ui) synthForm() core.Node {
 						if dir == "" {
 							return "参考音频存在数据目录的 voices/ 里，所有能克隆的模型共用。"
 						}
-						return "参考音频放在 " + dir + "（也可以自己把 wav 拖进去，15 秒内会刷出来）"
+						return "参考音频放在 " + dir + "：选中的文件不是 wav 时会先转成 wav 再入库。"
 					}, 11),
 				},
 			}

@@ -90,6 +90,8 @@ type ui struct {
 	refText *core.Signal[string]
 	// clonePath 是「导入本机文件」输入框里的路径。
 	clonePath *core.Signal[string]
+	// picking 表示系统文件选择框正开着（防止连点弹出两个对话框）。
+	picking *core.Signal[bool]
 
 	refreshing atomic.Bool
 }
@@ -115,6 +117,7 @@ func newUI(cx *core.Scope) *ui {
 		refAudio:  core.NewSignal(cx, ""),
 		refText:   core.NewSignal(cx, ""),
 		clonePath: core.NewSignal(cx, ""),
+		picking:   core.NewSignal(cx, false),
 	}
 	cx.Cleanup(stopServer)
 	return u
@@ -381,20 +384,53 @@ func (u *ui) action(busy string, fn func(ctx context.Context) (string, error)) {
 
 // ---------------------------------------------------------------- 克隆音色
 
-// importClone 把用户填的本机路径导入参考音频库。
+// pickClone 弹系统文件选择框挑一段参考音频，选完直接导入。
 //
-// 桌面壳没有「音频文件选择器」（NSGo 的 picker 只处理图片），
-// 所以这里退一步：粘一个绝对路径，服务端负责复制进库。
-func (u *ui) importClone() {
-	path := u.clonePath.Get()
-	if path == "" {
-		u.post(func() { u.st.fail("先填一个音频文件的完整路径，例如 D:/ref.wav") })
+// 对话框是阻塞的（GetOpenFileNameW 自己带货消息循环），所以扔到后台 goroutine：
+// 界面照常重绘，选完再 post 回来。选中的不是 wav 也没关系 —— 交给后端转码。
+func (u *ui) pickClone() {
+	if u.picking.Get() {
 		return
 	}
-	u.action("正在导入参考音频…", func(ctx context.Context) (string, error) {
+	u.picking.Set(true)
+	go func() {
+		path, err := pickAudioFile("选择参考音频（wav / mp3 / m4a / flac…）")
+		u.post(func() {
+			u.picking.Set(false)
+			if err != nil {
+				u.st.fail(err.Error())
+				return
+			}
+			if path == "" { // 点了取消
+				return
+			}
+			u.clonePath.Set(path)
+			u.importPath(path)
+		})
+	}()
+}
+
+// importClone 把输入框里填的本机路径导入参考音频库。
+func (u *ui) importClone() {
+	path := cleanAudioPath(u.clonePath.Get())
+	if path == "" {
+		u.post(func() {
+			u.st.fail("先选一个音频文件，或者把完整路径填进输入框（例如 D:/ref.wav）")
+		})
+		return
+	}
+	u.importPath(path)
+}
+
+// importPath 把本机的一个音频文件交给后端入库。
+//
+// 不是 wav 的（mp3 / m4a / flac…）后端会先转成 wav 再存，转换期间的进度
+// 打进「日志」页和状态栏；这里只留一条「正在导入」的忙碌提示。
+func (u *ui) importPath(path string) {
+	u.action("正在导入参考音频…（不是 wav 会先转码）", func(ctx context.Context) (string, error) {
 		var out VoiceFile
 		body := map[string]any{"path": path}
-		if err := u.cl.do(ctx, http.MethodPost, "/api/voices", body, &out, 60*time.Second); err != nil {
+		if err := u.cl.do(ctx, http.MethodPost, "/api/voices", body, &out, 3*time.Minute); err != nil {
 			return "", err
 		}
 		u.post(func() {
@@ -405,6 +441,15 @@ func (u *ui) importClone() {
 		})
 		return "", nil
 	})
+}
+
+// pickAudioFile 是系统文件选择框（实现见 picker_windows.go / picker_other.go）。
+// 测试里会换成假的，免得真弹出对话框。
+var pickAudioFile = pickAudioFileImpl
+
+// cleanAudioPath 收拾粘贴进来的路径：资源管理器「复制文件地址」会带引号。
+func cleanAudioPath(path string) string {
+	return strings.TrimSpace(strings.Trim(strings.TrimSpace(path), `"`))
 }
 
 // deleteClone 删掉当前选中的参考音频。

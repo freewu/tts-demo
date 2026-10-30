@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -321,13 +323,16 @@ func newFixture(t *testing.T) *fixture {
 	})
 	mux.HandleFunc("/api/voices", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
+			// 记下送来的路径：文件选择框那条路要验证「选中的就是你送上去的」
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
 			added := map[string]any{
 				"id": "clone-imported.wav", "name": "imported",
 				"path": "C:/data/voices/clone-imported.wav", "size": 32000,
 			}
 			// 先改状态再记请求：测试一看 requests 就会接着读 /api/voices
 			f.addVoice(added)
-			f.record("POST /api/voices")
+			f.record("POST /api/voices path=" + str(body["path"]))
 			writeJSON(w, added)
 			return
 		}
@@ -360,6 +365,13 @@ func (f *fixture) record(line string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = append(f.requests, line)
+}
+
+// requestList 拷一份请求记录（断言「什么都没发」时用）。
+func (f *fixture) requestList() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.requests...)
 }
 
 func (f *fixture) seen(line string) bool {
@@ -813,7 +825,7 @@ func TestCloneVoiceImport(t *testing.T) {
 
 	app.Type("id:clone-path", "D:/ref.wav")
 	app.Press("id:clone-import")
-	app.WaitUntil(5*time.Second, func() bool { return f.seen("POST /api/voices") })
+	app.WaitUntil(5*time.Second, func() bool { return f.seen("POST /api/voices path=D:/ref.wav") })
 	// 导入完自动选中刚进来的那条
 	app.WaitUntil(5*time.Second, func() bool { return app.Query("id:clone-clone-imported.wav") != nil })
 
@@ -821,6 +833,92 @@ func TestCloneVoiceImport(t *testing.T) {
 	app.WaitUntil(5*time.Second, func() bool {
 		return f.seen("DELETE /api/voices/clone-imported.wav")
 	})
+}
+
+// TestCloneVoicePickFile 「选择音频文件…」弹系统对话框：选中的路径原样送给后端，
+// 不是 wav 也没关系（转码在后端做），回来之后自动选中刚入库的那条。
+func TestCloneVoicePickFile(t *testing.T) {
+	f := newFixture(t)
+	f.setCloneActive(true)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	stubPick(t, "E:/录音/访谈 片段.mp3", nil)
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("text:试听与参数")
+	app.Press("id:synth-model")
+	app.Press("id:pick-your-tts")
+	app.WaitFor("id:clone-pick", 5*time.Second)
+
+	app.Press("id:clone-pick")
+	// 路径带空格和中文，不能被「顺手处理」掉
+	app.WaitUntil(5*time.Second, func() bool {
+		return f.seen("POST /api/voices path=E:/录音/访谈 片段.mp3")
+	})
+	app.WaitUntil(5*time.Second, func() bool { return app.Query("id:clone-clone-imported.wav") != nil })
+	app.Find("text:已导入参考音频：imported")
+}
+
+// TestCloneVoicePickCancel 在对话框里点「取消」：不发请求、不报错、按钮恢复。
+func TestCloneVoicePickCancel(t *testing.T) {
+	f := newFixture(t)
+	f.setCloneActive(true)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	stubPick(t, "", nil)
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("text:试听与参数")
+	app.Press("id:synth-model")
+	app.Press("id:pick-your-tts")
+	app.WaitFor("id:clone-pick", 5*time.Second)
+
+	app.Press("id:clone-pick")
+	// 按钮从「选择中…」退回来（text: 是子串匹配，得挑唯一的那句）
+	app.WaitForGone("text:选择中…", 5*time.Second)
+	time.Sleep(300 * time.Millisecond) // 给可能多跑的请求留点时间
+	for _, line := range f.requestList() {
+		if strings.HasPrefix(line, "POST /api/voices") {
+			t.Fatalf("取消选择不该发导入请求，实际 %v", f.requestList())
+		}
+	}
+}
+
+// TestCloneVoicePickError 选择框开不起来（非 Windows 平台）时要说人话，别静默。
+func TestCloneVoicePickError(t *testing.T) {
+	f := newFixture(t)
+	f.setCloneActive(true)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	stubPick(t, "", errors.New("这个平台还没有系统文件选择框，请把音频路径粘到下面的输入框里"))
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("text:试听与参数")
+	app.Press("id:synth-model")
+	app.Press("id:pick-your-tts")
+	app.WaitFor("id:clone-pick", 5*time.Second)
+
+	app.Press("id:clone-pick")
+	app.WaitUntil(5*time.Second, func() bool {
+		return len(app.Query("text:这个平台还没有系统文件选择框")) >= 1
+	})
+}
+
+// stubPick 把系统文件选择框换成「必定返回这个路径」。
+func stubPick(t *testing.T, path string, err error) {
+	t.Helper()
+	orig := pickAudioFile
+	pickAudioFile = func(string) (string, error) { return path, err }
+	t.Cleanup(func() { pickAudioFile = orig })
 }
 
 // TestModelCardCollapses 模型卡默认收起（只有三行：名字 / 引擎+状态 / 一句话描述），
