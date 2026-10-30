@@ -190,6 +190,7 @@ func (p *Paths) Ensure() error {
 		p.PythonDir(),
 		p.PythonsDir(),
 		p.VenvDir(),
+		p.VenvsDir(),
 		p.ModelsDir(),
 		p.OutDir(),
 		p.VoicesDir(),
@@ -210,8 +211,24 @@ func (p *Paths) RuntimeDir() string { return filepath.Join(p.Root, "runtime") }
 // PythonDir 是内置 python worker 源码解包位置。
 func (p *Paths) PythonDir() string { return filepath.Join(p.RuntimeDir(), "python") }
 
-// VenvDir 是 python 虚拟环境。
+// VenvDir 是共享的 python 虚拟环境（环境组为空时用它）。
 func (p *Paths) VenvDir() string { return filepath.Join(p.Root, "venv") }
+
+// VenvsDir 是专用环境的总目录（每个模型组一个子目录）。
+func (p *Paths) VenvsDir() string { return filepath.Join(p.Root, "venvs") }
+
+// VenvDirFor 返回某个环境组的 venv 目录：空组 = 共享主环境，
+// 其它组 = `venvs/<组名>`（彼此完全独立，依赖不会互相覆盖）。
+func (p *Paths) VenvDirFor(group string) string {
+	group = strings.TrimSpace(group)
+	if group == "" {
+		return p.VenvDir()
+	}
+	return filepath.Join(p.VenvsDir(), group)
+}
+
+// EnvSettingsFile 记录「当前激活的环境组」（`active = "indextts2"`）。
+func (p *Paths) EnvSettingsFile() string { return filepath.Join(p.Root, "config", "env.toml") }
 
 // PythonsDir 是应用内下载/托管的 python 版本，每个版本一个子目录。
 func (p *Paths) PythonsDir() string { return filepath.Join(p.Root, "pythons") }

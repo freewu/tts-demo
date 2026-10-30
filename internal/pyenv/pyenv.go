@@ -290,6 +290,32 @@ func (e *Env) Status(toolHint string) EnvStatus {
 	return status
 }
 
+// TerseStatus 是**不探测依赖**的粗状态：只看 venv python 在不在。
+//
+// 专用环境没激活时没必要去起 python 探一遍（每次几百毫秒），「Python 环境」页
+// 画列表用这个就够了；真的切过去再跑 Status 细查。
+func (e *Env) TerseStatus(toolHint string) EnvStatus {
+	venvPython := e.VenvPython()
+	tool := toolHint
+	if tool == "" {
+		tool = "venv"
+	}
+	status := EnvStatus{
+		Tool:     tool,
+		Extras:   []string{},
+		Modules:  []string{},
+		VenvBase: e.VenvBase(),
+	}
+	status.BasePython = e.Base()
+	if FileExists(venvPython) {
+		status.VenvPython = &venvPython
+		status.Message = "venv 已创建，切到这组时才会检测依赖"
+	} else {
+		status.Message = "尚未创建 python 环境"
+	}
+	return status
+}
+
 // DetectSystemPython 找一个可用的系统 python（供测试/兜底使用）。
 func (e *Env) DetectSystemPython() *string {
 	for _, candidate := range []string{"python3", "python", "py"} {
@@ -363,7 +389,11 @@ func (e *Env) EnsureVenv(bus *events.EventBus) error {
 }
 
 // Install 安装（或补装）worker 及其 extras。幂等：重复调用只会安装缺的部分。
-func (e *Env) Install(bus *events.EventBus, extras []string) error {
+//
+// sources 是额外的「官方仓库源码目录」（`pip install -e <dir>`）：IndexTTS 2 这类
+// 模型不能靠我们的 pyproject 声明依赖，得把官方仓库的代码和它钉死的依赖一起装进
+// 自己的专用环境。
+func (e *Env) Install(bus *events.EventBus, extras []string, sources ...string) error {
 	if err := e.EnsureVenv(bus); err != nil {
 		return err
 	}
@@ -373,16 +403,34 @@ func (e *Env) Install(bus *events.EventBus, extras []string) error {
 		spec = fmt.Sprintf(".[%s]", strings.Join(extras, ","))
 	}
 
+	if err := e.installSpec(bus, spec, e.pythonDir); err != nil {
+		return err
+	}
+	for _, dir := range sources {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		if err := e.installSpec(bus, dir, e.dirOf(dir)); err != nil {
+			return err
+		}
+	}
+	bus.Env("ready", "python 环境就绪")
+	return nil
+}
+
+// installSpec 跑一次 `pip install -e <spec>`（spec 是 `.` / `.[extras]` / 绝对路径）。
+func (e *Env) installSpec(bus *events.EventBus, spec, dir string) error {
 	var cmd *exec.Cmd
 	if DetectUv() != nil {
 		cmd = exec.Command("uv", "pip", "install", "--python", e.VenvPython(), "-e", spec)
 	} else {
 		cmd = exec.Command(e.VenvPython(), "-m", "pip", "install", "--upgrade", "-e", spec)
 	}
-	cmd.Dir = e.pythonDir
+	cmd.Dir = dir
 
 	bus.Env("installing", fmt.Sprintf("安装 python 依赖（-e %s）…", spec))
-	bus.Info("env", fmt.Sprintf("在 %s 中执行 pip install -e %s", e.pythonDir, spec))
+	bus.Info("env", fmt.Sprintf("在 %s 中执行 pip install -e %s", dir, spec))
 
 	ok, err := RunStreaming(cmd, bus, "pip")
 	if err != nil {
@@ -393,9 +441,15 @@ func (e *Env) Install(bus *events.EventBus, extras []string) error {
 		bus.Env("error", "python 依赖安装失败")
 		return fmt.Errorf("python 依赖安装失败，详见日志")
 	}
-
-	bus.Env("ready", "python 环境就绪")
 	return nil
+}
+
+// dirOf 返回一个路径的目录（本身是目录就原样返回）。
+func (e *Env) dirOf(path string) string {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return path
+	}
+	return filepath.Dir(path)
 }
 
 // Command 直接使用 venv python 构造一条命令。

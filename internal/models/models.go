@@ -45,6 +45,15 @@ type ModelSpec struct {
 	Platforms []string `toml:"platforms" json:"platforms"`
 	// Clone 表示这个模型能做零样本克隆（需要一段参考音频）。
 	Clone bool `toml:"clone" json:"clone"`
+	// Venv 是这条模型用的**专用 python 环境**组名。空表示和大家共用主环境。
+	// 依赖跟别人打架的模型（IndexTTS 2 要 torch 2.8 / python <3.12，
+	// breeze 要 torch 2.9）各占一组，装在自己的 venv 里互不影响。
+	Venv string `toml:"venv" json:"venv,omitempty"`
+	// Python 是该组需要的解释器版本（`3.11`）。空表示用当前选中的基础解释器。
+	Python string `toml:"python" json:"python,omitempty"`
+	// Source 是要跑官方仓库代码时的源码目录（`runtime/index-tts` 这种相对
+	// 数据目录的写法，也可以写绝对路径）。空表示这个模型不需要额外源码。
+	Source string `toml:"source" json:"source,omitempty"`
 	// Hidden 表示这条只在清单里存在、不进模型列表（自测 / 占位模型用）。
 	// 按 id 仍然能调到，`tts say --model <id>` 这类调试路径不受影响。
 	Hidden   bool           `toml:"hidden" json:"hidden"`
@@ -62,6 +71,9 @@ func (m ModelSpec) OptionsJSON() map[string]any {
 	}
 	return m.Options
 }
+
+// Isolated 表示这条模型跑在专用环境里（不是共享主 venv）。
+func (m ModelSpec) Isolated() bool { return strings.TrimSpace(m.Venv) != "" }
 
 // HomepageURL 是这个模型的官方页面：清单里写了 homepage 就用它，
 // 没写就按 HuggingFace 仓库拼（大多数模型的「官网」就是它在 Hub 上的页面）。
