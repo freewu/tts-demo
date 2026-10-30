@@ -17,20 +17,20 @@ func TestSplitValueFlagsMixesTextAndFlags(t *testing.T) {
 	}{
 		{
 			name:    "flag 在前",
-			args:    []string{"--model", "mock", "--voice", "formant", "你好"},
-			flags:   []string{"--model", "mock", "--voice", "formant"},
+			args:    []string{"--model", "kokoro-82m", "--voice", "zf_xiaoxiao", "你好"},
+			flags:   []string{"--model", "kokoro-82m", "--voice", "zf_xiaoxiao"},
 			textPos: []string{"你好"},
 		},
 		{
 			name:    "flag 在后（just say 的写法）",
-			args:    []string{"你好", "世界", "--model", "mock", "-o", "out.wav"},
-			flags:   []string{"--model", "mock", "-o", "out.wav"},
+			args:    []string{"你好", "世界", "--model", "kokoro-82m", "-o", "out.wav"},
+			flags:   []string{"--model", "kokoro-82m", "-o", "out.wav"},
 			textPos: []string{"你好", "世界"},
 		},
 		{
 			name:    "等号写法不吃下一个参数",
-			args:    []string{"--model=mock", "你好"},
-			flags:   []string{"--model=mock"},
+			args:    []string{"--model=kokoro-82m", "你好"},
+			flags:   []string{"--model=kokoro-82m"},
 			textPos: []string{"你好"},
 		},
 		{

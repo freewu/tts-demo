@@ -15,7 +15,7 @@ func TestEmitKeepsOnlyLatestProgressPerStage(t *testing.T) {
 		bus.ProgressBytes("breeze-tts-2", "download", &value, "下载中", nil)
 	}
 	bus.Info("core", "一条真日志")
-	bus.ProgressBytes("mock", "download", nil, "另一个模型", nil)
+	bus.ProgressBytes("kokoro-82m", "download", nil, "另一个模型", nil)
 
 	recent := bus.Recent(0)
 	if len(recent) != 3 {
@@ -68,7 +68,7 @@ func TestSubscribeReceivesEveryProgressAndCloses(t *testing.T) {
 
 	for percent := 1.0; percent <= 3; percent += 1 {
 		value := percent
-		bus.Progress("mock", "load", &value, "加载中")
+		bus.Progress("kokoro-82m", "load", &value, "加载中")
 	}
 
 	seen := 0
@@ -110,11 +110,11 @@ func TestDefaultCapacity(t *testing.T) {
 func TestStatusAndEnvCarryPayload(t *testing.T) {
 	bus := New(10)
 	msg := "权重没下完"
-	bus.Status("mock", "error", &msg)
+	bus.Status("kokoro-82m", "error", &msg)
 	bus.Env("missing", "还没建 venv")
 
 	recent := bus.Recent(0)
-	if recent[0].Type != TypeStatus || recent[0].State != "error" || recent[0].Model != "mock" {
+	if recent[0].Type != TypeStatus || recent[0].State != "error" || recent[0].Model != "kokoro-82m" {
 		t.Fatalf("status 事件不对：%+v", recent[0])
 	}
 	if recent[1].Type != TypeEnv || recent[1].State != "missing" || *recent[1].Message != "还没建 venv" {

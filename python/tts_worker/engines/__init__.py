@@ -7,7 +7,6 @@ from typing import Dict, Type
 from ..base import Config, Engine, EngineError
 
 _REGISTRY: Dict[str, str] = {
-    "mock": "tts_worker.engines.mock:MockEngine",
     "edge": "tts_worker.engines.edge:EdgeEngine",
     "hf-transformers": "tts_worker.engines.hf:HfTransformersEngine",
     "breeze": "tts_worker.engines.breeze:BreezeEngine",

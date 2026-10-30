@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bluefrog/tts-manager/internal/core"
+	"github.com/bluefrog/tts-manager/internal/models"
 )
 
 // testWAV 造一段 16bit 单声道 PCM wav（16 kHz）。
@@ -91,6 +92,17 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+// visibleSpecs 数出清单里会出现在 /api/models 上的条目（hidden 的不算）。
+func visibleSpecs(specs []models.ModelSpec) int {
+	n := 0
+	for _, spec := range specs {
+		if !spec.Hidden {
+			n++
+		}
+	}
+	return n
+}
+
 func TestListModelsShape(t *testing.T) {
 	s := newServer(t)
 	rec := do(t, s, http.MethodGet, "/api/models", "")
@@ -100,7 +112,7 @@ func TestListModelsShape(t *testing.T) {
 	body := decode(t, rec)
 
 	models, ok := body["models"].([]any)
-	if !ok || len(models) != len(s.Core.Catalog.All()) {
+	if !ok || len(models) != visibleSpecs(s.Core.Catalog.All()) {
 		t.Fatalf("models 数量不对：%v", body["models"])
 	}
 	first, _ := models[0].(map[string]any)
@@ -123,7 +135,7 @@ func TestListModelsShape(t *testing.T) {
 
 func TestGetModel(t *testing.T) {
 	s := newServer(t)
-	if rec := do(t, s, http.MethodGet, "/api/models/mock", ""); rec.Code != http.StatusOK {
+	if rec := do(t, s, http.MethodGet, "/api/models/kokoro-82m", ""); rec.Code != http.StatusOK {
 		t.Fatalf("已知模型应 200，得到 %d：%s", rec.Code, rec.Body.String())
 	}
 	rec := do(t, s, http.MethodGet, "/api/models/nope", "")
@@ -157,7 +169,7 @@ func TestActivateGating(t *testing.T) {
 
 func TestSynthesizeValidation(t *testing.T) {
 	s := newServer(t)
-	rec := do(t, s, http.MethodPost, "/api/synthesize", `{"model":"mock","text":"  "}`)
+	rec := do(t, s, http.MethodPost, "/api/synthesize", `{"model":"kokoro-82m","text":"  "}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("空文本应 400，得到 %d：%s", rec.Code, rec.Body.String())
 	}
@@ -440,9 +452,9 @@ func TestVoiceImportByPath(t *testing.T) {
 
 func TestSynthesizeRefAudioGating(t *testing.T) {
 	s := newServer(t)
-	// mock 模型不能克隆：给了 ref_audio 要明确拒绝
+	// kokoro 不接受参考音频：给了 ref_audio 要明确拒绝
 	rec := do(t, s, http.MethodPost, "/api/synthesize",
-		`{"model":"mock","text":"你好","ref_audio":"clone-abc.wav"}`)
+		`{"model":"kokoro-82m","text":"你好","ref_audio":"clone-abc.wav"}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("不能克隆的模型应该 400，得到 %d：%s", rec.Code, rec.Body.String())
 	}

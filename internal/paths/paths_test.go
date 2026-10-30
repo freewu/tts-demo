@@ -143,10 +143,10 @@ func TestNormalizedTrimsWhitespace(t *testing.T) {
 
 func TestNewOutputPath(t *testing.T) {
 	p := newPaths(t)
-	first := p.NewOutputPath("mock")
-	second := p.NewOutputPath("mock")
+	first := p.NewOutputPath("kokoro-82m")
+	second := p.NewOutputPath("kokoro-82m")
 
-	if filepath.Ext(first) != ".wav" || !strings.HasPrefix(filepath.Base(first), "mock-") {
+	if filepath.Ext(first) != ".wav" || !strings.HasPrefix(filepath.Base(first), "kokoro-82m-") {
 		t.Fatalf("产物名不像样：%s", first)
 	}
 	if filepath.Dir(first) != p.OutDir() {

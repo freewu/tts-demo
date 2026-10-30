@@ -8,12 +8,14 @@
 # 字段说明
 #   id            唯一标识（URL / 文件名里使用，建议小写 + 连字符）
 #   name          展示名
-#   engine        python worker 里的引擎实现：mock | edge | hf-transformers | coqui
+#   engine        python worker 里的引擎实现：edge | hf-transformers | coqui
 #                 | breeze | kokoro | chattts | qwen-tts | external
 #   platforms     限定只在某些系统出现（["windows"]），空表示不限
 #   requires_gpu  必须 NVIDIA 显卡；本机没 CUDA 时会直接禁止下载/启用
 #   clone         这个模型能做零样本克隆（界面会露出「克隆音色」上传区）
 #   repo          HuggingFace 仓库，形如 "owner/name"
+#   homepage      官网 / 项目主页，界面上「官网」按钮直接跳过去；
+#                 不填就按 repo 拼 https://huggingface.co/<repo>
 #   extras        python 包的可选依赖组（见 python/pyproject.toml）
 #   probe         启动/准备时是否联网探测 Hub 元数据（文件列表、大小、library）
 #   featured      前端是否置顶展示
@@ -51,6 +53,7 @@ id = "edge-tts"
 name = "Edge TTS"
 engine = "edge"
 repo = ""
+homepage = "https://github.com/rany2/edge-tts"
 description = "微软 Edge 在线语音合成，无需下载权重，适合做基线对比与快速验证。"
 languages = ["zh", "en", "ja"]
 sample_rate = 24000
@@ -199,6 +202,7 @@ id = "indextts-2"
 name = "IndexTTS 2"
 engine = "external"
 repo = "IndexTeam/IndexTTS-2"
+homepage = "https://github.com/index-tts/index-tts"
 description = "IndexTTS 2：B 站（IndexTeam）的情感可控零样本克隆，效果很好，但只能用官方 index-tts 仓库跑：它要求 python < 3.12、torch==2.8.*、transformers==4.52.1、numba/keras 钉死版本，装进这里的共享 venv 会把 breeze / coqui 一起搞坏。所以这里只登记元数据，不在应用内下载和运行。"
 languages = ["zh", "en"]
 sample_rate = 22050
@@ -228,6 +232,7 @@ id = "fish-s2-pro"
 name = "Fish Speech S2 Pro"
 engine = "external"
 repo = "fishaudio/s2-pro"
+homepage = "https://github.com/fishaudio/fish-speech"
 description = "Fish Speech S2 Pro（4B 慢速 AR + 400M 快速 AR，80+ 语言，支持 [tag] 内联情绪控制）：官方推理是 fish-speech 仓库里的 SGLang 引擎，只吃 NVIDIA + CUDA graph，权重还在 HF 的 gate 后面（研究许可、非商用，要先在网页上同意条款并用 HF_TOKEN 登录）。所以这里只登记元数据：本机没有 NVIDIA 显卡时，连下载都没意义。"
 languages = ["zh", "en", "ja", "ko", "es", "pt", "ar", "ru", "fr", "de", "it", "tr"]
 sample_rate = 24000
@@ -251,6 +256,7 @@ id = "your-tts"
 name = "YourTTS"
 engine = "coqui"
 repo = ""
+homepage = "https://github.com/coqui-ai/TTS"
 description = "Coqui YourTTS：多说话人零样本克隆（论文模型）。权重不在 HuggingFace，由 coqui-tts 从官方 GitHub release 下载；必须提供参考音频（options.speaker_wav）。注意：权重是 CC BY-NC-ND 4.0，不能商用。"
 languages = ["en", "fr", "de", "es", "pt"]
 sample_rate = 16000
@@ -266,26 +272,3 @@ tags = ["coqui", "zero-shot", "clone", "non-commercial"]
 id = "default"
 name = "默认（需要 options.speaker_wav 参考音频）"
 language = "en"
-
-[[models]]
-id = "mock"
-name = "Mock 合成器"
-engine = "mock"
-repo = ""
-description = "纯 Python 生成的占位音调，用于在没有网络 / 没有 GPU 的情况下验证整条链路（安装、切换、播放、日志）。"
-languages = ["zh", "en"]
-sample_rate = 22050
-extras = []
-size_hint = "0 MB"
-featured = false
-probe = false
-tags = ["debug"]
-
-[[models.voices]]
-id = "sine"
-name = "正弦音"
-language = "zh"
-[[models.voices]]
-id = "formant"
-name = "共振峰（类人声）"
-language = "zh"

@@ -1,6 +1,6 @@
 """音频工具：写 WAV、重采样、时长计算。
 
-纯标准库实现，numpy 存在时自动加速，保证 mock 引擎在零依赖环境下也能跑。
+纯标准库实现，numpy 存在时自动加速，保证零依赖环境下也能读写 wav。
 """
 
 from __future__ import annotations

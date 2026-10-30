@@ -2,8 +2,13 @@
 package models
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -23,10 +28,13 @@ type Voice struct {
 
 // ModelSpec 是清单里的一条模型定义。
 type ModelSpec struct {
-	ID          string   `toml:"id" json:"id"`
-	Name        string   `toml:"name" json:"name"`
-	Engine      string   `toml:"engine" json:"engine"`
-	Repo        string   `toml:"repo" json:"repo"`
+	ID     string `toml:"id" json:"id"`
+	Name   string `toml:"name" json:"name"`
+	Engine string `toml:"engine" json:"engine"`
+	Repo   string `toml:"repo" json:"repo"`
+	// Homepage 是这个模型的官方页面（项目主页 / 模型仓库页），UI 上「官网」直接打开。
+	// 清单里不写也行：Repo 不为空就按 HuggingFace 仓库页拼出来（见 HomepageURL）。
+	Homepage    string   `toml:"homepage" json:"homepage"`
 	Description string   `toml:"description" json:"description"`
 	Languages   []string `toml:"languages" json:"languages"`
 	Voices      []Voice  `toml:"voices" json:"voices"`
@@ -36,7 +44,10 @@ type ModelSpec struct {
 	// Platforms 限定这条模型只在某些系统上出现（`["windows"]`）。空表示不限。
 	Platforms []string `toml:"platforms" json:"platforms"`
 	// Clone 表示这个模型能做零样本克隆（需要一段参考音频）。
-	Clone    bool           `toml:"clone" json:"clone"`
+	Clone bool `toml:"clone" json:"clone"`
+	// Hidden 表示这条只在清单里存在、不进模型列表（自测 / 占位模型用）。
+	// 按 id 仍然能调到，`tts say --model <id>` 这类调试路径不受影响。
+	Hidden   bool           `toml:"hidden" json:"hidden"`
 	SizeHint string         `toml:"size_hint" json:"size_hint"`
 	Tags     []string       `toml:"tags" json:"tags"`
 	Featured bool           `toml:"featured" json:"featured"`
@@ -50,6 +61,19 @@ func (m ModelSpec) OptionsJSON() map[string]any {
 		return map[string]any{}
 	}
 	return m.Options
+}
+
+// HomepageURL 是这个模型的官方页面：清单里写了 homepage 就用它，
+// 没写就按 HuggingFace 仓库拼（大多数模型的「官网」就是它在 Hub 上的页面）。
+// 两样都没有（比如本地 coqui 权重）返回空字符串，UI 就不露出入口。
+func (m ModelSpec) HomepageURL() string {
+	if home := strings.TrimSpace(m.Homepage); home != "" {
+		return home
+	}
+	if repo := strings.TrimSpace(m.Repo); repo != "" {
+		return "https://huggingface.co/" + repo
+	}
+	return ""
 }
 
 // RepoCacheDir 是 HuggingFace 缓存目录名，例如 `models--BreezeBlue--Breeze-TTS-2`。
@@ -135,6 +159,9 @@ func Load(p *paths.Paths, builtin string) (*Catalog, error) {
 		if spec.Tags == nil {
 			spec.Tags = []string{}
 		}
+		// 官网地址在加载阶段就补齐：这样不管清单里写不写、
+		// /api/models 出去的每条记录都能直接拿去打开。
+		spec.Homepage = spec.HomepageURL()
 		if !PlatformAllowed(spec) {
 			continue
 		}
@@ -189,4 +216,78 @@ func (c *Catalog) SortedIDs() []string {
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// ---------------------------------------------------------------- 用户目录副本
+
+// seedStamp 是写用户副本时打的那行摘要头：`# 摘要: <body 的 sha256 前 16 位>`。
+//
+// 有它才能分清「这份副本还是我们当初写的」和「用户自己改过」——
+// 前者可以跟着内置清单升级，后者必须原样留着（手改的是用户的资产）。
+const seedStamp = "# 摘要: "
+
+// userCopyDigest 算清单正文的摘要。
+func userCopyDigest(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:8])
+}
+
+// lookupUserCopy 决定用户副本要不要更新，返回新的文件内容（空表示不动）。
+//
+// 规则：
+//   - 文件不存在 → 写一份带摘要头的副本；
+//   - 摘要头对得上正文 → 说明没人改过，跟内置清单不一致就换成新的；
+//   - 摘要头对不上 / 没有摘要头 → 当成用户手改过，一律不动。
+func lookupUserCopy(existing, builtin string) (string, bool) {
+	if existing == "" {
+		return seedStamp + userCopyDigest(builtin) + "\n" + builtin, true
+	}
+	firstLine, rest, _ := strings.Cut(existing, "\n")
+	stamp, ok := strings.CutPrefix(firstLine, seedStamp)
+	if !ok || strings.TrimSpace(stamp) != userCopyDigest(rest) {
+		return "", false
+	}
+	if rest == builtin {
+		return "", false
+	}
+	return seedStamp + userCopyDigest(builtin) + "\n" + builtin, true
+}
+
+// SyncUserCopy 让用户目录里的清单副本跟上内置清单（首次运行会创建）。
+//
+// 只覆盖「没被改过」的副本：摘要对得上 = 还是我们当初写的，可以放心换新；
+// 用户手改过的文件保持原样，宁可让他的改动继续生效。
+func SyncUserCopy(path, builtin string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	next, write := lookupUserCopy(string(raw), builtin)
+	if !write {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(next), 0o644)
+}
+
+// UserCopyLags 报告用户副本是不是明显落后于内置清单（没法判断时返回 false）。
+//
+// 老版本写副本时没打摘要头，这里只能粗略判断：正文跟内置清单不一样就算落后，
+// 让调用方在日志里提一句「这份副本可能没跟上新版本」，用户自己决定删不删。
+func UserCopyLags(path, builtin string) bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	body := string(raw)
+	firstLine, rest, _ := strings.Cut(body, "\n")
+	if stamp, ok := strings.CutPrefix(firstLine, seedStamp); ok && strings.TrimSpace(stamp) == userCopyDigest(rest) {
+		return false // 有摘要头而且是原样的，SyncUserCopy 已经处理过了
+	}
+	return body != builtin
 }

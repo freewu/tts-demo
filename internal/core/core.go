@@ -232,10 +232,10 @@ func InitWith(root *string) (*Core, error) {
 
 	_, _ = tts.EnsurePythonAssets(p.PythonDir())
 
-	// 首次运行把默认清单复制到用户目录，方便编辑
-	if _, err := os.Stat(p.ConfigFile()); err != nil {
-		_ = os.MkdirAll(filepath.Dir(p.ConfigFile()), 0o755)
-		_ = os.WriteFile(p.ConfigFile(), []byte(tts.DefaultCatalog), 0o644)
+	// 首次运行把默认清单复制到用户目录，方便编辑；
+	// 已经存在且没人改过时，跟着内置清单一起升级（改过的保持原样）。
+	if err := models.SyncUserCopy(p.ConfigFile(), tts.DefaultCatalog); err != nil {
+		_ = err // 副本写不进去不影响启动：内置清单总是可用的
 	}
 
 	catalog, err := models.Load(p, tts.DefaultCatalog)
@@ -263,6 +263,10 @@ func InitWith(root *string) (*Core, error) {
 		bus.Info("core", "日志文件："+sink.File(time.Now()))
 	}
 	bus.Info("core", "模型清单来源："+strings.Join(catalog.Sources(), " -> "))
+	if models.UserCopyLags(p.ConfigFile(), tts.DefaultCatalog) {
+		// 老版本写的副本没摘要头，没法自动判断是否被改过；提一句，别让人被旧清单困住
+		bus.Warn("core", "用户目录的模型清单和内置版本不一致（可能是旧版本写的）："+p.ConfigFile()+"；删掉它就会重新生成")
+	}
 	if selected != nil {
 		bus.Info("core", "基础解释器（应用选择）："+*selected)
 	} else {
@@ -725,6 +729,10 @@ func (c *Core) Models(refreshHub bool) []ModelInfo {
 	status := c.EnvStatus()
 	out := make([]ModelInfo, 0, len(c.Catalog.All()))
 	for _, spec := range c.Catalog.All() {
+		if spec.Hidden {
+			// 自测用的占位模型：按 id 还能调，但界面上不占位置
+			continue
+		}
 		var info *hub.RepoInfo
 		if spec.Probe {
 			info = c.HubInfo(spec.Repo, refreshHub)

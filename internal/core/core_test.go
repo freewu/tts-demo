@@ -70,8 +70,8 @@ func TestInitCreatesUserCatalogAndSources(t *testing.T) {
 	if len(c.Catalog.All()) == 0 {
 		t.Fatal("清单为空")
 	}
-	if _, err := c.Spec("mock"); err != nil {
-		t.Fatalf("mock 应该在清单里：%v", err)
+	if _, err := c.Spec("your-tts"); err != nil {
+		t.Fatalf("your-tts 应该在清单里：%v", err)
 	}
 	if _, err := c.Spec("不存在的模型"); err == nil {
 		t.Fatal("未知模型应该报错")
@@ -80,7 +80,7 @@ func TestInitCreatesUserCatalogAndSources(t *testing.T) {
 
 func TestWeightsStatusWithoutRepoIsReady(t *testing.T) {
 	c := newCore(t)
-	spec, err := c.Spec("mock")
+	spec, err := c.Spec("your-tts")
 	if err != nil {
 		t.Fatalf("Spec: %v", err)
 	}
@@ -267,12 +267,19 @@ func TestUpdateLayout(t *testing.T) {
 func TestModelsListIsStableAndComplete(t *testing.T) {
 	c := newCore(t)
 	list := c.Models(false)
-	if len(list) != len(c.Catalog.All()) {
-		t.Fatalf("列表条数 = %d，清单 %d", len(list), len(c.Catalog.All()))
+	// 清单里的条目按顺序出现在列表里
+	want := make([]string, 0, len(c.Catalog.All()))
+	for _, spec := range c.Catalog.All() {
+		if !spec.Hidden {
+			want = append(want, spec.ID)
+		}
+	}
+	if len(list) != len(want) {
+		t.Fatalf("列表条数 = %d，清单 %d", len(list), len(want))
 	}
 	for idx, info := range list {
-		if info.ID != c.Catalog.All()[idx].ID {
-			t.Fatalf("顺序不一致：%s != %s", info.ID, c.Catalog.All()[idx].ID)
+		if info.ID != want[idx] {
+			t.Fatalf("顺序不一致：%s != %s", info.ID, want[idx])
 		}
 		if info.Weights.State == "" {
 			t.Fatalf("%s 没算权重状态", info.ID)
@@ -283,6 +290,41 @@ func TestModelsListIsStableAndComplete(t *testing.T) {
 	}
 	if c.ActiveModel() != nil {
 		t.Fatal("刚启动不该有「当前模型」")
+	}
+}
+
+// TestHiddenModelStaysOutOfList 是 `hidden = true` 的契约：
+// 不进模型列表，但按 id 仍然调得到（自测 / 占位模型的调试路径靠它）。
+func TestHiddenModelStaysOutOfList(t *testing.T) {
+	t.Setenv("TTS_NO_PREWARM", "1")
+	t.Setenv("HF_ENDPOINT", "https://hf-mirror.example")
+	extra := filepath.Join(t.TempDir(), "models.toml")
+	raw := `
+[[models]]
+id = "stub"
+name = "占位模型"
+engine = "edge"
+repo = ""
+hidden = true
+description = "只用来验证 hidden 契约"
+`
+	if err := os.WriteFile(extra, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TTS_MODELS_FILE", extra)
+
+	root := t.TempDir()
+	c, err := InitWith(&root)
+	if err != nil {
+		t.Fatalf("InitWith: %v", err)
+	}
+	for _, info := range c.Models(false) {
+		if info.ID == "stub" {
+			t.Fatal("hidden 的模型不该出现在列表里")
+		}
+	}
+	if _, err := c.Spec("stub"); err != nil {
+		t.Fatalf("hidden 的模型应该还能按 id 调：%v", err)
 	}
 }
 

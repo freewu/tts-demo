@@ -34,7 +34,7 @@ func TestRecordThenList(t *testing.T) {
 	p := newPaths(t)
 	audio := writeAudio(t, p.OutDir(), "mock-1.wav", "RIFF....", time.Now())
 
-	model, voice, text := "mock", "formant", "你好"
+	model, voice, text := "kokoro-82m", "zf_xiaoxiao", "你好"
 	rate := uint32(24000)
 	duration := uint64(1200)
 	if err := Record(audio, Meta{Model: &model, Voice: &voice, Text: &text, SampleRate: &rate, DurationMS: &duration}); err != nil {
@@ -55,7 +55,7 @@ func TestRecordThenList(t *testing.T) {
 	if entry.Bytes != uint64(len("RIFF....")) {
 		t.Fatalf("体积不对：%d", entry.Bytes)
 	}
-	if entry.Meta.Model == nil || *entry.Meta.Model != "mock" {
+	if entry.Meta.Model == nil || *entry.Meta.Model != "kokoro-82m" {
 		t.Fatalf("sidecar 元信息没读进来：%+v", entry.Meta)
 	}
 	if entry.Meta.SampleRate == nil || *entry.Meta.SampleRate != 24000 {

@@ -1,8 +1,8 @@
 """worker 入口。
 
 两种用法：
-  python -m tts_worker serve --engine mock --model-id mock --out-dir ./out
-  python -m tts_worker synth --engine mock --text "你好" --out out.wav
+  python -m tts_worker serve --engine kokoro --model-id kokoro-82m --out-dir ./out
+  python -m tts_worker synth --engine kokoro --text "你好" --out out.wav
 """
 
 from __future__ import annotations
@@ -25,9 +25,9 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--model-id", default="mock")
+        p.add_argument("--model-id", default="")
         p.add_argument("--model-name", default="")
-        p.add_argument("--engine", default="mock")
+        p.add_argument("--engine", required=True)
         p.add_argument("--repo", default="")
         p.add_argument("--sample-rate", type=int, default=24000)
         p.add_argument("--voices", default="[]", help="JSON 数组：说话人列表")

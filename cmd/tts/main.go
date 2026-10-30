@@ -172,7 +172,7 @@ func splitValueFlags(args []string, valued []string) (flags []string, positional
 			continue
 		}
 		flags = append(flags, arg)
-		// -model=mock 自带值；-model mock 要把下一个参数一起收走。
+		// -model=kokoro-82m 自带值；-model kokoro-82m 要把下一个参数一起收走。
 		if strings.Contains(arg, "=") || !takesValue[arg] {
 			continue
 		}
@@ -214,7 +214,7 @@ func listModels(c *core.Core, refresh bool) {
 
 // weightsCell 是「权重」这一列：就绪 / 无需权重 / 未下载 / 1.2 GiB / 2.8 GiB (42%)。
 //
-// 「无需权重」只给真的没有 HF 仓库的模型（mock / edge-tts / your-tts）；
+// 「无需权重」只给真的没有 HF 仓库的模型（edge-tts / your-tts）；
 // 有仓库但体积未知（缓存里只剩软链）时显示「就绪」，不能误导成不用下载。
 func weightsCell(repo string, w core.WeightsStatus) string {
 	noRepo := strings.TrimSpace(repo) == ""
@@ -256,14 +256,14 @@ func envCommand(c *core.Core, setup bool, model string) {
 
 func sayCommand(c *core.Core, args []string) {
 	fs := flag.NewFlagSet("say", flag.ExitOnError)
-	model := fs.String("model", "mock", "模型 id")
+	model := fs.String("model", "", "模型 id（填了就直接用，不填用当前启用的）")
 	voice := fs.String("voice", "", "音色")
 	speed := fs.Float64("speed", 1.0, "语速")
 	out := fs.String("o", "", "复制产物到指定路径")
 	fs.StringVar(out, "out", "", "复制产物到指定路径")
 	refAudio := fs.String("ref-audio", "", "克隆音色的参考音频（库里的 id 或本机路径）")
 	refText := fs.String("ref-text", "", "参考音频的文字稿（Breeze / Qwen3-TTS 克隆要用）")
-	// `tts say "你好" --model mock` 太自然了，而 flag.Parse 遇到第一个位置参数就停：
+	// `tts say "你好" --model kokoro-82m` 太自然了，而 flag.Parse 遇到第一个位置参数就停：
 	// 自己把「带值的 flag」和文本拆开，两种顺序都认。
 	flagArgs, words := splitValueFlags(args, []string{
 		"model", "voice", "speed", "o", "out", "ref-audio", "ref-text",
@@ -274,8 +274,22 @@ func sayCommand(c *core.Core, args []string) {
 		os.Exit(2)
 	}
 
+	modelID := *model
+	if modelID == "" {
+		// 没指定就用当前启用的：只启用了一个才猜得准，多个就让人自己写
+		active := c.ActiveModels()
+		switch len(active) {
+		case 0:
+			fail(fmt.Errorf("没有启用任何模型：先 just activate <model>，或者显式 --model"))
+		case 1:
+			modelID = active[0]
+		default:
+			fail(fmt.Errorf("启用了多个模型（%s）：用 --model 指定一个", strings.Join(active, " / ")))
+		}
+	}
+
 	req := core.SynthRequest{
-		Model:    *model,
+		Model:    modelID,
 		Text:     strings.Join(words, " "),
 		Speed:    float32(*speed),
 		RefAudio: *refAudio,
