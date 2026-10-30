@@ -486,7 +486,9 @@ wav / mp3 都能放 —— 以前用 `Media.SoundPlayer` 只认 wav，edge-tts �
 | GET · PUT | `/api/settings` | 权重目录 / 产物目录（`""` = 恢复默认） |
 | GET | `/api/history?limit=n` | 生成记录（扫产物目录 + sidecar） |
 | DELETE | `/api/history/{file}` | 删一条记录（音频 + sidecar） |
-| POST | `/api/synthesize` | `{model, text, voice?, speed?, ref_audio?, ref_text?}` → 返回 `audio_url` |
+| POST | `/api/synthesize` | `{model, text, voice?, speed?, ref_audio?, ref_text?}` → **202** + `{job:{id,state}}`（异步排队） |
+| GET | `/api/synthesize/{id}` | 查一个合成任务：`state` = `queued`/`running`/`done`/`failed`，`done` 时带 `result`（同 `SynthResponse`） |
+| GET | `/api/synthesize?limit=n` | 最近的合成任务（新 → 旧，只留 20 条） |
 | GET | `/api/env` · POST `/api/env/setup` | 查看 / 准备 Python 环境（`groups` 是环境组） |
 | POST | `/api/env/activate` | 切换环境组：`{"venv": "indextts2"}`，空串 = 共享环境 |
 | GET · POST | `/api/voices` | 克隆音色库：列表 / 上传（multipart `file` 或 `{"path": ...}`，非 wav 自动转码） |
@@ -498,9 +500,16 @@ wav / mp3 都能放 —— 以前用 `Media.SoundPlayer` 只认 wav，edge-tts �
 | POST | `/api/python/{install,remove,select,recreate}` | 下载 / 删除内置版本、切换基础解释器、重建 venv |
 | GET | `/audio/{file}` | 合成的音频（wav / mp3） |
 
+合成是**异步**的：`POST` 只排队并立刻返回 202 + 任务 id，长文本跑十几分钟也不会被
+浏览器 / 反向代理 / `http.Client` 的超时掐断 —— 客户端拿着 id 轮询就行了。
+
 ```bash
-curl -s localhost:8848/api/synthesize -H 'content-type: application/json' \
-  -d '{"model":"edge-tts","text":"你好","voice":"zh-CN-XiaoxiaoNeural","speed":1.0}'
+# 1) 排队，拿 job id
+JOB=$(curl -s localhost:8848/api/synthesize -H 'content-type: application/json' \
+  -d '{"model":"edge-tts","text":"你好","voice":"zh-CN-XiaoxiaoNeural","speed":1.0}' \
+  | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+# 2) 轮询到 done，result 里有 audio_url
+curl -s "localhost:8848/api/synthesize/$JOB"
 
 # 克隆音色：先把参考音频传进库，拿到的 id 当作 ref_audio 用
 curl -s localhost:8848/api/voices -F 'file=@ref.wav'

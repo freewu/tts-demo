@@ -116,7 +116,36 @@ worker 实时进度 (progress:download)  ─┼→ WeightsStatus ─→ /api/mod
 | id 不在清单里 | 404 | `core.UnknownModelError` |
 | 请求体非法 / 相对目录 / 非法文件名 / 给不能克隆的模型传 `ref_audio` | 400 | `api.badRequest`、`core.ErrInvalidInput`、`voices.ErrBadInput` |
 | 参考音频在库里找不到 | 404 | `voices.ErrNotFound`（`errors.Is` 判定） |
+| 合成任务 id 不存在 / 已被清掉 | 404 | `core.ErrJobNotFound` |
 | 其他 | 500 | 其余 error |
+
+## 异步合成（`core/jobs.go`）
+
+`POST /api/synthesize` 只做两件事：参数校验 + 排队，然后立刻回 **202** + `{job:{id,state}}`。
+真正的推理在后台 goroutine 里跑，客户端拿着 id 轮询 `GET /api/synthesize/{id}`。
+
+```
+客户端            API                     core
+  │ POST /synthesize │                      │
+  │─────────────────▶│ validateSynth ───────▶│ 参数错立刻 400/404（不排队）
+  │◀── 202 {job{id}} │ EnqueueSynth ────────▶│ jobs.add → go func(){ Synthesize() }
+  │                  │                      │
+  │ GET /synthesize/{id}（每秒一次）        │
+  │─────────────────▶│ SynthJob(id) ────────▶│ state: queued → running → done/failed
+  │◀── {job{state}}  │                      │ done 时带 result（audio_url / duration_ms）
+```
+
+为什么不能同步：长文本推理十几分钟很正常，浏览器 `fetch`、反向代理、桌面壳的
+`http.Client`（30 秒 `Timeout`）谁先到超时就掐连接 —— 用户看到「合成失败」，
+其实模型还在跑，结果白扔。现在每个 HTTP 请求都是毫秒级，跑两小时也不会超时。
+
+| 细节 | 实现 |
+| --- | --- |
+| 任务存档 | 内存里只留最近 20 条（`jobKeepLast`）；长跑结果本身落在 `history`（sidecar）里 |
+| 重启后 | 任务表是内存的，重启即空 → 客户端拿到 404「任务不存在（可能已经过期）」 |
+| 参数校验 | `EnqueueSynth` 里先 `validateSynth`，所以「未知模型 / 空文本 / 不能克隆却给 ref_audio」还是即时 4xx |
+| 测试 | `c.SetSynthRunner(fn)` 换掉执行体，不然排个队就要起 python、加载几 GB 权重 |
+| 客户端 | web `api.synthJob()` 轮询；桌面壳 `u.action` 里同一个循环，耗时挂在 `busySince` 上现算 |
 
 ## 克隆音色（参考音频）
 
@@ -134,7 +163,9 @@ desktop: 粘贴绝对路径 + 导入      ┴→ POST /api/voices ─→ core.Sa
   的**激活之前**——不能克隆的模型不该为了报错去下 10 GB 权重。
 - `Engine.reference()`（`base.py`）是唯一的解析入口：没给路径 → `(None, ref_text)`；
   给了但文件不在 → `EngineError`（多半是用户删了库里的文件）。
-- 各引擎用法：`coqui` → `speaker_wav`；`chattts` → `sample_audio_speaker()`；
+- 各引擎用法：`coqui` → `speaker_wav`；`chattts` → `sample_audio_speaker()`（拿到 `spk_smp`
+  prompt 编码，必须配 `InferCodeParams(spk_smp=..., txt_smp=...)`；塞进 `spk_emb` 会
+  `lzma.LZMAError: Corrupt input data`——两套编码格式完全不同）；
   `qwen-tts` → `generate_voice_clone`；`breeze` → request 的 `ref_audio_path`+`ref_text`（必须成对）。
 
 ## 环境组（共享环境 / 专用 venv）

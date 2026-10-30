@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -39,8 +40,12 @@ type store struct {
 	connErr   string
 	busy      string
 	busySince uint64
-	notice    string
-	err       string
+	// jobElapsed 是后端报的「这个合成任务跑了多久」。
+	// 界面事件驱动、不会自己重绘，所以轮询时把它 post 回来当心跳：
+	// 用户能看见时间在走，不至于以为卡死了。
+	jobElapsed uint64
+	notice     string
+	err        string
 	// clones 是克隆音色的参考音频库（<root>/voices）。
 	clones  []VoiceFile
 	cloneAt string
@@ -373,6 +378,7 @@ func (u *ui) action(busy string, fn func(ctx context.Context) (string, error)) {
 		u.post(func() {
 			u.st.busy = ""
 			u.st.busySince = 0
+			u.st.jobElapsed = 0
 			if err != nil {
 				u.st.fail(err.Error())
 				return
@@ -727,12 +733,48 @@ func (u *ui) synthesize() {
 		} else if voice != "" {
 			body["voice"] = voice
 		}
-		var res SynthResult
-		if err := u.cl.do(ctx, http.MethodPost, "/api/synthesize", body, &res, 10*time.Minute); err != nil {
+		// 只排队：立刻拿到任务 id（参数错留在这里就能报，不用等推理完）
+		var queued struct {
+			Job SynthJob `json:"job"`
+		}
+		if err := u.cl.do(ctx, http.MethodPost, "/api/synthesize", body, &queued, 30*time.Second); err != nil {
 			return "", err
 		}
-		u.post(func() { u.st.result = &res })
-		return fmt.Sprintf("合成完成：%.2fs", float64(res.DurationMS)/1000), nil
+		if queued.Job.ID == "" {
+			return "", fmt.Errorf("后端没有返回任务 id（版本不匹配？重启 tts-server 再试）")
+		}
+		// 然后轮询到出结果：模型跑几分钟到十几分钟都行。
+		// 先查一次再等，不然「已经跑完了」也要白等一个间隔。
+		for {
+			var cur struct {
+				Job SynthJob `json:"job"`
+			}
+			if err := u.cl.do(ctx, http.MethodGet, "/api/synthesize/"+url.PathEscape(queued.Job.ID), nil, &cur, 30*time.Second); err != nil {
+				return "", err
+			}
+			// 心跳：让「已等待 N 秒」真的在涨（界面只在 post 时重绘）
+			u.post(func() { u.st.jobElapsed = cur.Job.ElapsedMS })
+			switch cur.Job.State {
+			case "done":
+				if cur.Job.Result == nil {
+					return "", fmt.Errorf("任务 %s 完成了但没有结果，去「生成记录」里看看", queued.Job.ID)
+				}
+				res := *cur.Job.Result
+				u.post(func() { u.st.result = &res })
+				return fmt.Sprintf("合成完成：%.2fs", float64(res.DurationMS)/1000), nil
+			case "failed":
+				msg := strings.TrimSpace(cur.Job.Error)
+				if msg == "" {
+					msg = "合成失败（后端没给原因，看看日志页）"
+				}
+				return "", errors.New(msg)
+			}
+			select {
+			case <-ctx.Done():
+				return "", fmt.Errorf("等了太久还没合成完（任务 %s 仍在后台跑，完成后会出现在记录里）", queued.Job.ID)
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
 	})
 }
 

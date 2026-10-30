@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,8 +23,11 @@ type fixture struct {
 	server   *httptest.Server
 	// breezeReady 让假后端把 breeze 的权重报成已就绪（默认 false，即下载中）。
 	breezeReady bool
-	// synthBlock 非空时 /api/synthesize 会卡住，用来观察「合成中」这一帧。
+	// synthBlock 非空时合成任务会一直停在 running，用来观察「合成中」这一帧。
+	// 关掉它就变成 done（异步任务的「跑完了」）。
 	synthBlock chan struct{}
+	// synthJobs 记下发出去的任务 id → 建任务时收到的文本，GET 时按 id 查。
+	synthJobs map[string]string
 	// cloneActive 让 your-tts 报成已启用（克隆音色相关测试用）。
 	cloneActive bool
 	// voices 是参考音频库，导入 / 删除都改它。
@@ -367,18 +371,48 @@ func newFixture(t *testing.T) *fixture {
 		f.record("DELETE " + r.URL.Path)
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// 真后端是异步的：POST 只排队回 202 + job，GET /api/synthesize/{id} 查状态。
 	mux.HandleFunc("/api/synthesize", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			f.record("GET /api/synthesize")
+			writeJSON(w, map[string]any{"jobs": []any{}, "ok": true})
+			return
+		}
 		f.record("POST /api/synthesize")
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.record("synth voice=" + str(body["voice"]) + " ref=" + str(body["ref_audio"]))
-		if f.synthBlock != nil {
-			<-f.synthBlock
-		}
-		writeJSON(w, map[string]any{
-			"model": "stub", "voice": "sine", "audio_path": "/tmp/out/stub.wav",
-			"audio_url": "/audio/stub.wav", "sample_rate": 22050, "duration_ms": 1390,
+		id := f.addSynthJob(str(body["text"]))
+		writeJSONStatus(w, http.StatusAccepted, map[string]any{
+			"job": map[string]any{"id": id, "model": "stub", "state": "queued", "elapsed_ms": 0},
+			"ok":  true,
 		})
+	})
+	mux.HandleFunc("/api/synthesize/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/api/synthesize/")
+		f.record("GET /api/synthesize/" + id)
+		if _, ok := f.synthJob(id); !ok {
+			writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "合成任务不存在", "ok": false})
+			return
+		}
+		// synthBlock 没放行 → 还在跑（前端据此画不确定态进度条）
+		if f.synthBlock != nil {
+			select {
+			case <-f.synthBlock:
+			default:
+				writeJSON(w, map[string]any{"job": map[string]any{
+					"id": id, "model": "stub", "state": "running", "elapsed_ms": 1500,
+				}, "ok": true})
+				return
+			}
+		}
+		writeJSON(w, map[string]any{"job": map[string]any{
+			"id": id, "model": "stub", "state": "done", "elapsed_ms": 2000,
+			"result": map[string]any{
+				"model": "stub", "voice": "sine", "audio_path": "/tmp/out/stub.wav",
+				"audio_url": "/audio/stub.wav", "sample_rate": 22050, "duration_ms": 1390,
+			},
+		}, "ok": true})
 	})
 	f.server = httptest.NewServer(mux)
 	t.Cleanup(f.server.Close)
@@ -431,6 +465,38 @@ func (f *fixture) requestList() []string {
 	return append([]string{}, f.requests...)
 }
 
+// addSynthJob 建一个任务，返回 id。
+func (f *fixture) addSynthJob(text string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.synthJobs == nil {
+		f.synthJobs = map[string]string{}
+	}
+	id := "job-" + strconv.Itoa(len(f.synthJobs)+1)
+	f.synthJobs[id] = text
+	return id
+}
+
+// synthJob 查一个任务建过没有。
+func (f *fixture) synthJob(id string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	text, ok := f.synthJobs[id]
+	return text, ok
+}
+
+// seenPrefix 断言「以这个前缀发过请求」，任务 id 事先不知道时用。
+func (f *fixture) seenPrefix(prefix string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.requests {
+		if strings.HasPrefix(r, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *fixture) seen(line string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -463,8 +529,11 @@ func (f *fixture) count(line string) int {
 	return n
 }
 
-func writeJSON(w http.ResponseWriter, v any) {
+func writeJSON(w http.ResponseWriter, v any) { writeJSONStatus(w, http.StatusOK, v) }
+
+func writeJSONStatus(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
@@ -488,6 +557,8 @@ func TestAgainstFakeBackend(t *testing.T) {
 	app.Press("id:synth-sample")
 	app.Press("id:synth-run")
 	app.WaitUntil(5*time.Second, func() bool { return f.seen("POST /api/synthesize") })
+	// 合成是异步的：排队拿到 job id 之后要靠轮询拿结果
+	app.WaitUntil(5*time.Second, func() bool { return f.seenPrefix("GET /api/synthesize/") })
 	app.WaitFor("text:最近一次合成", 5*time.Second)
 	app.Find("text:1.39 秒")
 	app.Find("text:stub.wav")
@@ -793,6 +864,8 @@ func TestCloneVoiceSynthesize(t *testing.T) {
 	app.WaitUntil(5*time.Second, func() bool {
 		return f.seen("synth voice= ref=clone-demo.wav")
 	})
+	// 异步任务：结果卡片出现 = 这一次真的跑完了，按钮才重新可点
+	app.WaitFor("text:最近一次合成", 5*time.Second)
 
 	// 点「不用克隆」：回到内置音色
 	app.Press("id:clone-clear")
@@ -825,6 +898,7 @@ func TestSynthVoiceFollowsModel(t *testing.T) {
 	app.WaitUntil(5*time.Second, func() bool {
 		return f.seen("synth voice=zh-CN-XiaoxiaoNeural ref=")
 	})
+	app.WaitFor("text:最近一次合成", 5*time.Second)
 
 	// 切到 your-tts：音色跟着变成这个模型的第一个
 	app.Press("id:synth-model")

@@ -50,6 +50,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/models/{id}/deactivate", s.deactivateModel)
 	mux.HandleFunc("POST /api/deactivate-all", s.deactivateAll)
 	mux.HandleFunc("POST /api/synthesize", s.synthesize)
+	mux.HandleFunc("GET /api/synthesize", s.listSynthJobs)
+	mux.HandleFunc("GET /api/synthesize/{id}", s.synthJob)
 	mux.HandleFunc("GET /api/voices", s.listVoices)
 	mux.HandleFunc("POST /api/voices", s.saveVoice)
 	mux.HandleFunc("DELETE /api/voices/{id}", s.deleteVoice)
@@ -151,6 +153,9 @@ func fromError(err error) *apiError {
 	}
 	if errors.Is(err, voices.ErrBadInput) || errors.Is(err, core.ErrInvalidInput) || errors.Is(err, core.ErrNoGroup) {
 		return &apiError{http.StatusBadRequest, err.Error()}
+	}
+	if errors.Is(err, core.ErrJobNotFound) {
+		return &apiError{http.StatusNotFound, err.Error()}
 	}
 	return internal(err.Error())
 }
@@ -340,6 +345,12 @@ func (s *Server) deactivateAll(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// synthesize 只负责排队，立刻返回 202 + 任务 id。
+//
+// 长文本推理十几分钟很正常，同步挂在那里的话浏览器/反向代理/桌面壳的
+// http.Client 谁先到超时谁就掐连接，用户看到「合成失败」，其实模型还在跑。
+// 参数错误（空文本、未知模型、不能克隆却给了 ref_audio）还是在这里就 400/404，
+// 不会「排队成功了然后后台才失败」。
 func (s *Server) synthesize(w http.ResponseWriter, r *http.Request) {
 	var req core.SynthRequest
 	if err := decodeBody(r, &req); err != nil {
@@ -350,12 +361,34 @@ func (s *Server) synthesize(w http.ResponseWriter, r *http.Request) {
 		writeError(w, badRequest("文本不能为空"))
 		return
 	}
-	resp, err := s.Core.Synthesize(req)
+	job, err := s.Core.EnqueueSynth(req)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	w.Header().Set("Location", "/api/synthesize/"+job.ID)
+	writeJSON(w, http.StatusAccepted, map[string]any{"job": job, "ok": true})
+}
+
+// synthJob 返回一个合成任务的状态；没结束就带 elapsed_ms 让前端自己算进度。
+func (s *Server) synthJob(w http.ResponseWriter, r *http.Request) {
+	job, err := s.Core.SynthJob(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job": job, "ok": true})
+}
+
+// listSynthJobs 列出最近的合成任务（新 → 旧），桌面壳重启后也能看到还在跑的。
+func (s *Server) listSynthJobs(w http.ResponseWriter, r *http.Request) {
+	limit := 20
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": s.Core.SynthJobs(limit), "ok": true})
 }
 
 // listVoices 列出克隆音色的参考音频。
@@ -707,7 +740,7 @@ th{color:#8b97c6;font-weight:500} code{background:#151c33;padding:2px 6px;border
 <div class="box"><table><tr><th>模型</th><th>引擎</th><th>仓库</th><th>状态</th></tr>` + rows.String() + `</table></div>
 <div class="box" style="margin-top:16px">
 <p>Python 环境：<code>` + html.EscapeString(env.Message) + `</code>（venv: <code>` + html.EscapeString(venv) + `</code>）</p>
-<p>API 示例：<code>POST /api/models/breeze-tts-2/prepare</code> · <code>POST /api/synthesize</code> · <code>GET /api/events</code></p>
+<p>API 示例：<code>POST /api/models/breeze-tts-2/prepare</code> · <code>POST /api/synthesize</code>（异步，返回 202 + job id）· <code>GET /api/events</code></p>
 </div></body></html>`
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

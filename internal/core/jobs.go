@@ -148,12 +148,13 @@ func (c *Core) EnqueueSynth(req SynthRequest) (SynthJob, error) {
 
 	c.Events.Info("core", fmt.Sprintf("合成任务 %s 已排队（%s，%d 字）", job.ID, spec.ID, len([]rune(req.Text))))
 
+	run := c.synthesizer()
 	go func() {
 		c.jobs.update(job.ID, func(j *SynthJob) {
 			j.State = JobRunning
 			j.UpdatedAt = nowMS()
 		})
-		resp, err := c.Synthesize(req)
+		resp, err := run(req)
 		c.jobs.update(job.ID, func(j *SynthJob) {
 			j.UpdatedAt = nowMS()
 			if err != nil {
@@ -172,6 +173,26 @@ func (c *Core) EnqueueSynth(req SynthRequest) (SynthJob, error) {
 	}()
 
 	return out, nil
+}
+
+// synthesizer 返回真正跑「合成」的函数。
+//
+// 默认就是 c.Synthesize；测试通过 SetSynthRunner 把它换掉，
+// 否则每排队一个任务就要真的起 python 进程、加载几 GB 权重。
+func (c *Core) synthesizer() func(SynthRequest) (SynthResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.synthFn != nil {
+		return c.synthFn
+	}
+	return c.Synthesize
+}
+
+// SetSynthRunner 替换异步任务的执行体，传 nil 恢复成真合成。只给测试用。
+func (c *Core) SetSynthRunner(fn func(SynthRequest) (SynthResponse, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.synthFn = fn
 }
 
 // SynthJob 取一个任务的状态。

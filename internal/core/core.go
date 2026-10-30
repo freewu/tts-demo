@@ -165,6 +165,21 @@ type ModelInfo struct {
 	BlockedReason string `json:"blocked_reason,omitempty"`
 }
 
+// synthLock 取（必要时新建）某个模型的合成锁。
+func (c *Core) synthLock(id string) *sync.Mutex {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.synthLocks == nil {
+		c.synthLocks = map[string]*sync.Mutex{}
+	}
+	mu, ok := c.synthLocks[id]
+	if !ok {
+		mu = &sync.Mutex{}
+		c.synthLocks[id] = mu
+	}
+	return mu
+}
+
 // SynthRequest 是一次合成请求。
 type SynthRequest struct {
 	Model string  `json:"model"`
@@ -214,6 +229,15 @@ type Core struct {
 	hubCache  map[string]*hub.RepoInfo
 	active    []string
 	preparing map[string]bool
+
+	// synthFn 是异步任务的真正执行体；nil 就用 c.Synthesize。
+	// 只有测试会替换它（不然排队一个任务就要起 python 进程）。
+	synthFn func(SynthRequest) (SynthResponse, error)
+
+	// synthLocks 每个模型一把：一个 worker 只有一个进程，
+	// 并发的合成请求只能排队（python 侧本来也是顺序读 stdin）。
+	// 顺带挡住「两个请求同时发现 worker 没就绪，各起一个进程」。
+	synthLocks map[string]*sync.Mutex
 
 	installMu sync.Mutex
 }
@@ -290,6 +314,7 @@ func InitWith(root *string) (*Core, error) {
 		Hub:        hub.New(os.Getenv("HF_ENDPOINT")),
 		Voices:     voices.New(p.VoicesDir()),
 		jobs:       newJobStore(),
+		synthLocks: map[string]*sync.Mutex{},
 		workers:    map[string]*worker.Worker{},
 		runtime:    map[string]*ModelRuntime{},
 		hubCache:   map[string]*hub.RepoInfo{},
@@ -1238,6 +1263,12 @@ func (c *Core) Synthesize(req SynthRequest) (SynthResponse, error) {
 	if err != nil {
 		return SynthResponse{}, err
 	}
+
+	// 同一个模型串行合成：worker 是单进程顺序处理请求的，
+	// 并发进来只会互相堵住，还可能在「没就绪」时各起一个进程。
+	lock := c.synthLock(spec.ID)
+	lock.Lock()
+	defer lock.Unlock()
 
 	voice := req.Voice
 	if voice == nil && len(spec.Voices) > 0 {

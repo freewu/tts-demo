@@ -276,7 +276,7 @@ export default function App() {
       <footer className="footer muted small">
         {env?.venv_python ? `venv: ${env.venv_python}` : "python 环境尚未创建"} ·
         {env?.base_python ? ` 基础解释器: ${env.base_python}` : " 基础解释器: 自动探测"} ·
-        API: /api/models · /api/settings · /api/history · /api/synthesize · /api/events
+        API: /api/models · /api/settings · /api/history · /api/synthesize（异步任务） · /api/events
       </footer>
     </div>
   );

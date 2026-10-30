@@ -11,6 +11,15 @@ interface Props {
 
 const isUsable = (m: ModelInfo) => m.weights?.state === "ready";
 
+/** 秒数：等十分钟的时候「已等待 613 秒」不如「10 分 13 秒」好读 */
+function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total < 60) return `${total} 秒`;
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes} 分 ${seconds} 秒`;
+}
+
 export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
   // 只有「已启用」的模型能在这里选（还要求权重就绪，否则点了也是 409）
   // 启用状态记在盘上（config/state.toml），所以切了环境组以后可能出现
@@ -30,6 +39,16 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SynthResponse | null>(null);
+  // 异步任务：POST 只排队，真正跑多久都靠轮询这个 id
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   // 克隆音色：参考音频库 + 当前选中的那条 + 参考文本
   const [clones, setClones] = useState<VoiceFile[]>([]);
@@ -124,8 +143,11 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
     if (!model) return;
     setBusy(true);
     setError(null);
+    setResult(null);
+    setElapsedMs(0);
     try {
-      const resp = await api.synthesize({
+      // 第一步只是排队：立刻回来一个 job id，参数错误（空文本 / 不能克隆）这里就报
+      const job = await api.synthesize({
         model: model.id,
         text,
         // 选了克隆音色就不传内置音色：参考音频优先
@@ -134,12 +156,28 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
         ref_audio: refAudio || undefined,
         ref_text: refAudio && refText.trim() ? refText.trim() : undefined,
       });
-      setResult(resp);
-      onSynthesized?.();
+      setJobId(job.id);
+      // 第二步轮询到结束：模型推理几分钟到十几分钟都行，连接不会被掐
+      for (;;) {
+        if (!alive.current) return;
+        const now = await api.synthJob(job.id);
+        setElapsedMs(now.elapsed_ms);
+        if (now.state === "done") {
+          if (!now.result) throw new Error("任务完成了但没有结果，去「生成记录」里看看");
+          setResult(now.result);
+          onSynthesized?.();
+          return;
+        }
+        if (now.state === "failed") throw new Error(now.error || "合成失败");
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (alive.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (alive.current) {
+        setBusy(false);
+        setJobId(null);
+      }
     }
   }
 
@@ -271,7 +309,10 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
           <div className="bar bar-live">
             <span style={{ width: "100%" }} />
           </div>
-          <p className="muted small">模型在跑推理，第一次会久一点；完成后会自动出现在「生成记录」里。</p>
+          <p className="muted small">
+            {jobId ? `任务 ${jobId} 在跑，已等待 ${formatElapsed(elapsedMs)}。` : "正在排队…"}
+            第一次加载模型会久一点；完成后会自动出现在「生成记录」里。
+          </p>
         </div>
       )}
 

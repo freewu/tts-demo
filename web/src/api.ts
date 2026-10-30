@@ -8,7 +8,7 @@ import type {
   ModelInfo,
   PythonResponse,
   PythonVersionsResponse,
-  SynthResponse,
+  SynthJob,
   VoiceFile,
   VoicesResponse,
 } from "./types";
@@ -57,12 +57,27 @@ export const api = {
     ref_audio?: string;
     /** 参考音频对应的文字（Breeze / Qwen3-TTS 克隆要用） */
     ref_text?: string;
-  }): Promise<SynthResponse> {
+  }): Promise<SynthJob> {
+    // 202 + job：合成改成了异步任务，长文本跑十几分钟也不会把 HTTP 请求挂超时
     return fetch(`${BASE}/api/synthesize`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
-    }).then(toJson<SynthResponse>);
+    })
+      .then(toJson<{ job: SynthJob }>)
+      .then((res) => res.job);
+  },
+  /** 查一个合成任务的状态（客户端轮询这个，每个请求都是毫秒级） */
+  synthJob(id: string): Promise<SynthJob> {
+    return fetch(`${BASE}/api/synthesize/${encodeURIComponent(id)}`)
+      .then(toJson<{ job: SynthJob }>)
+      .then((res) => res.job);
+  },
+  /** 最近的合成任务（新 → 旧） */
+  synthJobs(limit = 20): Promise<SynthJob[]> {
+    return fetch(`${BASE}/api/synthesize?limit=${limit}`)
+      .then(toJson<{ jobs: SynthJob[] }>)
+      .then((res) => res.jobs ?? []);
   },
   /** 克隆音色的参考音频库 */
   voices(): Promise<VoicesResponse> {

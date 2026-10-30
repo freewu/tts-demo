@@ -257,6 +257,15 @@ func elapsedSince(unixMilli uint64) string {
 	return fmt.Sprintf("已 %d 分 %d 秒", int(d.Minutes()), int(d.Seconds())%60)
 }
 
+// elapsedMS 把「已经跑了多少毫秒」写成人话（任务耗时由后端给，不经本地时钟）。
+func elapsedMS(ms uint64) string {
+	d := time.Duration(ms) * time.Millisecond
+	if d < time.Minute {
+		return fmt.Sprintf("已 %d 秒", int(d.Seconds()))
+	}
+	return fmt.Sprintf("已 %d 分 %d 秒", int(d.Minutes()), int(d.Seconds())%60)
+}
+
 // progressBar 是一条细进度条；percent 为 nil 表示体积未知（不确定态）。
 func (u *ui) progressBar(percent *float64, testID ...string) core.Node {
 	p := percent

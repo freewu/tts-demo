@@ -187,6 +187,88 @@ func TestSynthesizeValidation(t *testing.T) {
 	}
 }
 
+// 合成是异步的：POST 只排队（202 + job id），GET /api/synthesize/{id} 查状态。
+//
+// 同步接口在长文本上会挂十几分钟，浏览器 / 代理 / 桌面壳的 http.Client
+// 谁先到超时谁就掐连接，用户看到「合成失败」，其实模型还在跑。
+func TestSynthesizeQueuesJob(t *testing.T) {
+	s := newServer(t)
+	s.Core.SetSynthRunner(func(core.SynthRequest) (core.SynthResponse, error) {
+		return core.SynthResponse{
+			Model:      "kokoro-82m",
+			AudioPath:  "/tmp/out.wav",
+			AudioURL:   "/audio/out.wav",
+			SampleRate: 24000,
+			Duration:   1234,
+		}, nil
+	})
+
+	rec := do(t, s, http.MethodPost, "/api/synthesize", `{"model":"kokoro-82m","text":"你好"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("排队应该 202，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+	job, _ := decode(t, rec)["job"].(map[string]any)
+	id, _ := job["id"].(string)
+	if id == "" {
+		t.Fatalf("202 里应该带任务 id：%s", rec.Body.String())
+	}
+	if loc := rec.Header().Get("Location"); loc != "/api/synthesize/"+id {
+		t.Fatalf("Location = %q，想要 /api/synthesize/%s", loc, id)
+	}
+
+	// 轮询到完成
+	var state string
+	var result map[string]any
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rec = do(t, s, http.MethodGet, "/api/synthesize/"+id, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("查任务应该 200，得到 %d：%s", rec.Code, rec.Body.String())
+		}
+		job, _ := decode(t, rec)["job"].(map[string]any)
+		state, _ = job["state"].(string)
+		if state == core.JobDone || state == core.JobFailed {
+			result, _ = job["result"].(map[string]any)
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if state != core.JobDone {
+		t.Fatalf("任务状态 = %q，想要 done", state)
+	}
+	if result == nil || result["audio_url"] != "/audio/out.wav" {
+		t.Fatalf("完成的任务应该带 result：%+v", result)
+	}
+
+	// 列表里也能查到（桌面壳重启后靠它看到还在跑的）
+	rec = do(t, s, http.MethodGet, "/api/synthesize?limit=5", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("任务列表应该 200，得到 %d", rec.Code)
+	}
+	jobs, _ := decode(t, rec)["jobs"].([]any)
+	if len(jobs) != 1 {
+		t.Fatalf("任务列表应该有 1 条，得到 %d", len(jobs))
+	}
+
+	// 不存在的 id → 404（不是 500，也不是空 200）
+	rec = do(t, s, http.MethodGet, "/api/synthesize/nope", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("未知任务应该 404，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+}
+
+// 排队前的参数错还是立刻 400/404：不能让用户「排队成功、后台才失败」。
+func TestSynthesizeQueueKeepsValidation(t *testing.T) {
+	s := newServer(t)
+	rec := do(t, s, http.MethodPost, "/api/synthesize", `{"model":"kokoro-82m","text":"   "}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("空文本应该 400，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+	if jobs := s.Core.SynthJobs(10); len(jobs) != 0 {
+		t.Fatalf("被拒绝的请求不该进任务列表，得到 %d 条", len(jobs))
+	}
+}
+
 func TestSettingsRoundtrip(t *testing.T) {
 	s := newServer(t)
 	rec := do(t, s, http.MethodGet, "/api/settings", "")

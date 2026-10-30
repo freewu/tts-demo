@@ -228,6 +228,24 @@ type SynthResult struct {
 	DurationMS uint64  `json:"duration_ms"`
 }
 
+// SynthJob 是一次异步合成的状态。
+//
+// `POST /api/synthesize` 只排队并返回它（202），推理在后台跑；
+// 客户端轮询 `GET /api/synthesize/{id}`，每个请求都是毫秒级，
+// 十几分钟的推理也不会被 http.Client 的超时掐断。
+type SynthJob struct {
+	ID        string       `json:"id"`
+	Model     string       `json:"model"`
+	Text      string       `json:"text"`
+	State     string       `json:"state"` // queued / running / done / failed
+	ElapsedMS uint64       `json:"elapsed_ms"`
+	Result    *SynthResult `json:"result"`
+	Error     string       `json:"error"`
+}
+
+// Done 报告任务是否已经有结论。
+func (j SynthJob) Done() bool { return j.State == "done" || j.State == "failed" }
+
 // VoiceFile 是克隆音色库里的一条参考音频（`<root>/voices`）。
 type VoiceFile struct {
 	ID         string `json:"id"`

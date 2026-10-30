@@ -533,7 +533,13 @@ func (u *ui) synthProgress() core.Node {
 				row(8,
 					u.strong(func() string { return u.data().busy }, 13, func() core.Color { return u.pal().Accent }),
 					core.View{Style: core.Style{FlexGrow: 1}},
-					u.muted(func() string { return elapsedSince(u.data().busySince) }, 11),
+					u.muted(func() string {
+						// 有任务就看任务自己的耗时（后端算的，最准），排队/建 worker 阶段回落到本地起始时间
+						if ms := u.data().jobElapsed; ms > 0 {
+							return elapsedMS(ms)
+						}
+						return elapsedSince(u.data().busySince)
+					}, 11),
 				),
 				u.progressBar(nil, "synth-bar"),
 				u.muted(fixed("模型在跑推理，第一次会久一点；完成后会自动出现在「生成记录」里。"), 11),

@@ -249,6 +249,19 @@ export interface SynthResponse {
   meta: Record<string, unknown>;
 }
 
+export interface SynthJob {
+  id: string;
+  model: string;
+  text: string;
+  /** queued 排队 / running 推理中 / done 完成 / failed 失败 */
+  state: "queued" | "running" | "done" | "failed";
+  created_at: number;
+  updated_at: number;
+  elapsed_ms: number;
+  result?: SynthResponse;
+  error?: string;
+}
+
 export interface BaseEvent {
   type: "log" | "progress" | "status" | "env";
   ts: number;
