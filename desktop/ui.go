@@ -501,6 +501,8 @@ func (u *ui) toastText() (string, colorFn) {
 }
 
 // toast 是右下角浮起来的提示：不再占据页面布局，错误与成功都走它。
+//
+// 关闭按钮贴在消息右上角：绝对定位不占流，正文自己留出那一格。
 func (u *ui) toast() core.Node {
 	return core.Show{
 		When: func() bool { text, _ := u.toastText(); return text != "" },
@@ -516,7 +518,6 @@ func (u *ui) toast() core.Node {
 						Bottom:       core.Pt(22),
 						Width:        core.Pt(380),
 						Padding:      core.Symmetric(10, 12),
-						Gap:          8,
 						CornerRadius: 10,
 						BorderWidth:  1,
 						BorderColor:  c.Faded(0.45),
@@ -524,15 +525,49 @@ func (u *ui) toast() core.Node {
 					}
 				},
 				Children: []core.Node{
-					core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1}, Children: []core.Node{
-						u.text(fixed(text), 12, tone),
-					}},
-					u.button(fixed("×"), buttonQuiet, nil, func() {
-						u.post(func() { u.st.clearToast() })
-					}, "toast-close"),
+					core.View{
+						// × 的位置让给关闭按钮，正文不到它下面去
+						Style:    core.Style{Padding: core.Edges{Top: 0, Right: 22, Bottom: 0, Left: 0}},
+						Children: []core.Node{u.text(fixed(text), 12, tone)},
+					},
+					core.View{
+						// TestID 只为测试量位置：按钮本身的坐标是相对这个壳的
+						TestID: "toast-close-corner",
+						Style:  core.Style{Position: core.Absolute, Top: core.Pt(2), Right: core.Pt(2)},
+						Children: []core.Node{u.closeButton(func() {
+							u.post(func() { u.st.clearToast() })
+						}, "toast-close")},
+					},
 				},
 			}
 		},
+	}
+}
+
+// closeButton 是贴在角落的小 ×：比普通按钮小一圈，不抢消息的视线。
+func (u *ui) closeButton(onPress func(), testID string) core.Node {
+	return base.Button{
+		TestID: testID,
+		OnPress: func(core.PressEvent) {
+			if onPress != nil {
+				onPress()
+			}
+		},
+		StyleFunc: func() core.Style {
+			p := u.pal()
+			return core.Style{
+				Padding:      core.Symmetric(1, 6),
+				CornerRadius: 6,
+				Hover:        &core.Style{Background: p.SurfaceHover},
+				Active:       &core.Style{Background: p.SurfacePressed},
+			}
+		},
+		Children: []core.Node{core.Text{
+			ContentFunc: fixed("×"),
+			StyleFunc: func() core.Style {
+				return core.Style{FontSize: 14, Color: u.pal().TextMuted, FontWeight: core.FontWeightMedium}
+			},
+		}},
 	}
 }
 

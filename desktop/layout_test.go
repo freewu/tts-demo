@@ -60,6 +60,25 @@ func TestToastBottomRight(t *testing.T) {
 	if toast.Frame.Origin.X < 600 || toast.Frame.Origin.Y < 400 {
 		t.Fatalf("Toast 应该在右下角，实际在 %+v", toast.Frame)
 	}
+	// 关闭按钮贴在消息的右上角（都是 toast 的子节点，坐标可以直接比）
+	closeBtn := app.Find("id:toast-close-corner")
+	if gap := closeBtn.Frame.Origin.Y; gap > 8 {
+		t.Fatalf("关闭按钮应该贴着消息的顶边，现在离顶 %v", gap)
+	}
+	if gap := toast.Frame.Size.Width - (closeBtn.Frame.Origin.X + closeBtn.Frame.Size.Width); gap > 8 {
+		t.Fatalf("关闭按钮应该贴着消息的右边，现在离右 %v", gap)
+	}
+	// 正文给它让了位置，不能被压在按钮下面
+	body := toast.Children[0]
+	if len(body.Children) == 0 {
+		t.Fatal("消息里没有正文")
+	}
+	line := body.Children[0]
+	end := body.Frame.Origin.X + line.Frame.Origin.X + line.Frame.Size.Width
+	if end > closeBtn.Frame.Origin.X {
+		t.Fatalf("正文压到了关闭按钮上：正文到 %v，按钮从 %v 开始", end, closeBtn.Frame.Origin.X)
+	}
+
 	app.Press("id:toast-close")
 	app.Settle()
 	if app.Query("id:toast") != nil {
