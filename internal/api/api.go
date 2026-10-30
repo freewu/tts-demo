@@ -22,6 +22,7 @@ import (
 	"github.com/bluefrog/tts-manager/internal/history"
 	"github.com/bluefrog/tts-manager/internal/paths"
 	"github.com/bluefrog/tts-manager/internal/pyenv"
+	"github.com/bluefrog/tts-manager/internal/voices"
 )
 
 // Server 是 API 处理器集合。
@@ -49,6 +50,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/models/{id}/deactivate", s.deactivateModel)
 	mux.HandleFunc("POST /api/deactivate-all", s.deactivateAll)
 	mux.HandleFunc("POST /api/synthesize", s.synthesize)
+	mux.HandleFunc("GET /api/voices", s.listVoices)
+	mux.HandleFunc("POST /api/voices", s.saveVoice)
+	mux.HandleFunc("DELETE /api/voices/{id}", s.deleteVoice)
 	mux.HandleFunc("GET /api/env", s.envStatus)
 	mux.HandleFunc("POST /api/env/setup", s.envSetup)
 	mux.HandleFunc("GET /api/python", s.pythonReport)
@@ -140,6 +144,13 @@ func fromError(err error) *apiError {
 	if errors.As(err, &unknown) {
 		return &apiError{http.StatusNotFound, unknown.Error()}
 	}
+	// 参考音频库的「不存在 / 输入不合法」和 core 的参数校验，都是用户能自己改的
+	if errors.Is(err, voices.ErrNotFound) {
+		return &apiError{http.StatusNotFound, err.Error()}
+	}
+	if errors.Is(err, voices.ErrBadInput) || errors.Is(err, core.ErrInvalidInput) {
+		return &apiError{http.StatusBadRequest, err.Error()}
+	}
 	return internal(err.Error())
 }
 
@@ -196,6 +207,7 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"models": models,
 		"env":    env,
+		"gpu":    s.Core.GPU(queryBool(r, "refresh")),
 		// 兼容旧调用方：第一个启用的模型
 		"active": s.Core.ActiveModel(),
 		// 全部启用的模型（合成页在这几个之间切换）
@@ -345,7 +357,65 @@ func (s *Server) synthesize(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) envStatus(w http.ResponseWriter, _ *http.Request) {
+// listVoices 列出克隆音色的参考音频。
+func (s *Server) listVoices(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Core.ListVoices()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"voices": list,
+		"dir":    s.Core.Paths.VoicesDir(),
+	})
+}
+
+// saveVoice 收一条参考音频：web 走 multipart 上传，桌面壳直接给本机路径。
+func (s *Server) saveVoice(w http.ResponseWriter, r *http.Request) {
+	contentType := strings.ToLower(r.Header.Get("content-type"))
+	if strings.HasPrefix(contentType, "application/json") {
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := decodeBody(r, &req); err != nil {
+			writeError(w, badRequest("请求体不是合法 JSON: "+err.Error()))
+			return
+		}
+		voice, err := s.Core.ImportVoice(req.Path)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, voice)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, voices.MaxBytes+(1<<20))
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, badRequest("没收到文件（表单字段名要叫 file）: "+err.Error()))
+		return
+	}
+	defer file.Close()
+	name := header.Filename
+	voice, err := s.Core.SaveVoice(name, file)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, voice)
+}
+
+// deleteVoice 删掉一条参考音频。
+func (s *Server) deleteVoice(w http.ResponseWriter, r *http.Request) {
+	if err := s.Core.DeleteVoice(r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) envStatus(w http.ResponseWriter, r *http.Request) {
 	describe := map[string]string{}
 	for _, pair := range s.Core.Paths.Describe() {
 		describe[pair[0]] = pair[1]
@@ -354,6 +424,7 @@ func (s *Server) envStatus(w http.ResponseWriter, _ *http.Request) {
 		"env":   s.Core.EnvStatus(),
 		"paths": describe,
 		"uv":    pyenv.DetectUv(),
+		"gpu":   s.Core.GPU(queryBool(r, "refresh")),
 	})
 }
 

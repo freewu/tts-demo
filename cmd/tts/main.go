@@ -261,16 +261,26 @@ func sayCommand(c *core.Core, args []string) {
 	speed := fs.Float64("speed", 1.0, "语速")
 	out := fs.String("o", "", "复制产物到指定路径")
 	fs.StringVar(out, "out", "", "复制产物到指定路径")
+	refAudio := fs.String("ref-audio", "", "克隆音色的参考音频（库里的 id 或本机路径）")
+	refText := fs.String("ref-text", "", "参考音频的文字稿（Breeze / Qwen3-TTS 克隆要用）")
 	// `tts say "你好" --model mock` 太自然了，而 flag.Parse 遇到第一个位置参数就停：
 	// 自己把「带值的 flag」和文本拆开，两种顺序都认。
-	flagArgs, words := splitValueFlags(args, []string{"model", "voice", "speed", "o", "out"})
+	flagArgs, words := splitValueFlags(args, []string{
+		"model", "voice", "speed", "o", "out", "ref-audio", "ref-text",
+	})
 	_ = fs.Parse(flagArgs)
 	if len(words) == 0 {
 		fmt.Fprintln(os.Stderr, "缺少参数：say <文本...>")
 		os.Exit(2)
 	}
 
-	req := core.SynthRequest{Model: *model, Text: strings.Join(words, " "), Speed: float32(*speed)}
+	req := core.SynthRequest{
+		Model:    *model,
+		Text:     strings.Join(words, " "),
+		Speed:    float32(*speed),
+		RefAudio: *refAudio,
+		RefText:  *refText,
+	}
 	if *voice != "" {
 		req.Voice = voice
 	}

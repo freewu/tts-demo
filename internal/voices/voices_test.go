@@ -1,0 +1,284 @@
+package voices
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// makeWAV 造一段 16bit 单声道 PCM wav：秒数用来验证时长解析。
+func makeWAV(t *testing.T, seconds float64) []byte {
+	t.Helper()
+	const rate = 16000
+	frames := int(seconds * rate)
+	data := make([]byte, frames*2)
+
+	var buf bytes.Buffer
+	buf.WriteString("RIFF")
+	binary.Write(&buf, binary.LittleEndian, uint32(36+len(data)))
+	buf.WriteString("WAVE")
+	buf.WriteString("fmt ")
+	binary.Write(&buf, binary.LittleEndian, uint32(16))     // chunk 长度
+	binary.Write(&buf, binary.LittleEndian, uint16(1))      // PCM
+	binary.Write(&buf, binary.LittleEndian, uint16(1))      // 单声道
+	binary.Write(&buf, binary.LittleEndian, uint32(rate))   // 采样率
+	binary.Write(&buf, binary.LittleEndian, uint32(rate*2)) // byteRate
+	binary.Write(&buf, binary.LittleEndian, uint16(2))      // blockAlign
+	binary.Write(&buf, binary.LittleEndian, uint16(16))     // bits
+	buf.WriteString("data")
+	binary.Write(&buf, binary.LittleEndian, uint32(len(data)))
+	buf.Write(data)
+	return buf.Bytes()
+}
+
+func newStore(t *testing.T) *Store {
+	t.Helper()
+	return New(filepath.Join(t.TempDir(), "voices"))
+}
+
+func TestSaveAndList(t *testing.T) {
+	s := newStore(t)
+	saved, err := s.Save("我的声音.wav", bytes.NewReader(makeWAV(t, 2)))
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if !strings.HasPrefix(saved.ID, "clone-") || filepath.Ext(saved.ID) != ".wav" {
+		t.Fatalf("id 应该形如 clone-<hash>.wav，实际 %q", saved.ID)
+	}
+	if saved.Name != "我的声音" {
+		t.Fatalf("展示名应该保留原文件名，实际 %q", saved.Name)
+	}
+	if saved.DurationMS < 1900 || saved.DurationMS > 2100 {
+		t.Fatalf("时长应该在 2000ms 左右，实际 %d", saved.DurationMS)
+	}
+
+	list, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != saved.ID {
+		t.Fatalf("列表里应该有刚存的那条，实际 %+v", list)
+	}
+}
+
+func TestSaveIsContentAddressed(t *testing.T) {
+	s := newStore(t)
+	raw := makeWAV(t, 1)
+	first, err := s.Save("a.wav", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	second, err := s.Save("b.wav", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if first.ID != second.ID {
+		t.Fatalf("同样内容应该落到同一个文件: %q vs %q", first.ID, second.ID)
+	}
+	list, _ := s.List()
+	if len(list) != 1 {
+		t.Fatalf("同样内容不该产生第二条，实际 %d", len(list))
+	}
+}
+
+func TestSaveRejectsBadInput(t *testing.T) {
+	s := newStore(t)
+	if _, err := s.Save("a.txt", strings.NewReader("hi")); err == nil {
+		t.Fatal("txt 应该被拒")
+	}
+	if _, err := s.Save("a.wav", bytes.NewReader(nil)); err == nil {
+		t.Fatal("空文件应该被拒")
+	}
+	big := bytes.Repeat([]byte{0}, MaxBytes+1)
+	if _, err := s.Save("a.wav", bytes.NewReader(big)); err == nil {
+		t.Fatal("超过上限应该被拒")
+	}
+	// 被拒之后目录里不该留临时文件
+	list, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("失败的上传不该留下文件，实际 %+v", list)
+	}
+}
+
+func TestImportCopiesSource(t *testing.T) {
+	s := newStore(t)
+	src := filepath.Join(t.TempDir(), "ref.wav")
+	if err := os.WriteFile(src, makeWAV(t, 3), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.Import(" \"" + src + "\" ")
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if item.Name != "ref" {
+		t.Fatalf("展示名应该来自原文件名，实际 %q", item.Name)
+	}
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("导入后文件应该还在: %v", err)
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(item.Path); err != nil {
+		t.Fatalf("删掉源文件不该影响库里的副本: %v", err)
+	}
+}
+
+func TestImportErrors(t *testing.T) {
+	s := newStore(t)
+	if _, err := s.Import("   "); err == nil {
+		t.Fatal("空路径应该报错")
+	}
+	if _, err := s.Import(filepath.Join(t.TempDir(), "nope.wav")); err == nil {
+		t.Fatal("不存在的文件应该报错")
+	}
+	dir := t.TempDir()
+	if _, err := s.Import(dir); err == nil {
+		t.Fatal("目录应该报错")
+	}
+}
+
+func TestResolveBlocksEscape(t *testing.T) {
+	s := newStore(t)
+	saved, err := s.Save("a.wav", bytes.NewReader(makeWAV(t, 1)))
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if _, err := s.Resolve(saved.ID); err != nil {
+		t.Fatalf("正经 id 应该能解析: %v", err)
+	}
+	// 目录穿越：Base() 会把前缀吃掉，落到库目录里，解析得到库内路径
+	got, err := s.Resolve("../../" + saved.ID)
+	if err != nil {
+		t.Fatalf("穿越写法应该被规整到库内而不是报错: %v", err)
+	}
+	if filepath.Dir(got) != s.Dir {
+		t.Fatalf("解析结果应该留在库目录里，实际 %q", got)
+	}
+	if _, err := s.Resolve("nope.wav"); err == nil {
+		t.Fatal("不存在的 id 应该报错")
+	}
+	if _, err := s.Resolve("bad.txt"); err == nil {
+		t.Fatal("不支持的扩展名应该报错")
+	}
+}
+
+func TestDelete(t *testing.T) {
+	s := newStore(t)
+	saved, err := s.Save("a.wav", bytes.NewReader(makeWAV(t, 1)))
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := s.Delete(saved.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := os.Stat(saved.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("删完文件应该没了: %v", err)
+	}
+	if err := s.Delete(saved.ID); err == nil {
+		t.Fatal("重复删除应该报错")
+	}
+}
+
+func TestListSkipsOtherFiles(t *testing.T) {
+	s := newStore(t)
+	if _, err := s.Save("a.wav", bytes.NewReader(makeWAV(t, 1))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(s.Dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("只该列出音频，实际 %+v", list)
+	}
+}
+
+func TestListMissingDir(t *testing.T) {
+	s := New(filepath.Join(t.TempDir(), "not-created"))
+	list, err := s.List()
+	if err != nil {
+		t.Fatalf("目录不存在不该报错: %v", err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("应该是空列表，实际 %+v", list)
+	}
+}
+
+func TestDisplayName(t *testing.T) {
+	cases := map[string]string{
+		"clone-0123456789ab.wav": "克隆音色 0123456789ab",
+		"我的录音.wav":               "我的录音",
+		"ref.mp3":                "ref",
+	}
+	for in, want := range cases {
+		if got := displayName(in); got != want {
+			t.Fatalf("displayName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestWavDurationMSHandlesOddChunks(t *testing.T) {
+	// 在 fmt 和 data 之间插一个奇数长度的 LIST chunk 验证 padding 处理
+	const rate = 8000
+	frames := rate // 1 秒
+	data := make([]byte, frames*2)
+
+	var buf bytes.Buffer
+	buf.WriteString("RIFF")
+	binary.Write(&buf, binary.LittleEndian, uint32(36+len(data)+9))
+	buf.WriteString("WAVE")
+	buf.WriteString("fmt ")
+	binary.Write(&buf, binary.LittleEndian, uint32(16))
+	binary.Write(&buf, binary.LittleEndian, uint16(1))
+	binary.Write(&buf, binary.LittleEndian, uint16(1))
+	binary.Write(&buf, binary.LittleEndian, uint32(rate))
+	binary.Write(&buf, binary.LittleEndian, uint32(rate*2))
+	binary.Write(&buf, binary.LittleEndian, uint16(2))
+	binary.Write(&buf, binary.LittleEndian, uint16(16))
+	buf.WriteString("LIST")
+	binary.Write(&buf, binary.LittleEndian, uint32(5)) // 奇数长度
+	buf.WriteString("abcde")
+	buf.WriteByte(0) // padding
+	buf.WriteString("data")
+	binary.Write(&buf, binary.LittleEndian, uint32(len(data)))
+	buf.Write(data)
+
+	path := filepath.Join(t.TempDir(), "odd.wav")
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := wavDurationMS(path); got < 950 || got > 1050 {
+		t.Fatalf("奇数 chunk 后面的 data 应该还能读到，时长 %d", got)
+	}
+}
+
+func TestWavDurationMSIgnoresNonWav(t *testing.T) {
+	dir := t.TempDir()
+	if got := wavDurationMS(filepath.Join(dir, "a.mp3")); got != 0 {
+		t.Fatalf("非 wav 应该返回 0，实际 %d", got)
+	}
+	broken := filepath.Join(dir, "broken.wav")
+	if err := os.WriteFile(broken, []byte("RIFFxxxxWAVE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := wavDurationMS(broken); got != 0 {
+		t.Fatalf("坏文件应该返回 0，实际 %d", got)
+	}
+	if got := wavDurationMS(filepath.Join(dir, "missing.wav")); got != 0 {
+		t.Fatalf("不存在的文件应该返回 0，实际 %d", got)
+	}
+}

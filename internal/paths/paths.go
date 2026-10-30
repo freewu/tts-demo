@@ -11,6 +11,7 @@
 //	  pythons/               应用内下载托管的 CPython
 //	  models/                权重缓存（HF_HOME 指向这里）—— 可在设置里改
 //	  cache/out/             合成产物 wav/mp3 —— 可在设置里改
+//	  voices/                克隆音色的参考音频（上传 / 导入）
 //	  logs/
 package paths
 
@@ -191,6 +192,7 @@ func (p *Paths) Ensure() error {
 		p.VenvDir(),
 		p.ModelsDir(),
 		p.OutDir(),
+		p.VoicesDir(),
 		p.LogsDir(),
 		filepath.Join(p.Root, "config"),
 	}
@@ -246,6 +248,9 @@ func (p *Paths) OutDir() string {
 	return p.DefaultOutDir()
 }
 
+// VoicesDir 是克隆音色的参考音频目录。
+func (p *Paths) VoicesDir() string { return filepath.Join(p.Root, "voices") }
+
 // LogsDir 是日志目录。
 func (p *Paths) LogsDir() string { return filepath.Join(p.Root, "logs") }
 
@@ -274,6 +279,7 @@ func (p *Paths) Describe() [][2]string {
 		{"pythons", p.PythonsDir()},
 		{"models", p.HFHome()},
 		{"output", p.OutDir()},
+		{"voices", p.VoicesDir()},
 	}
 }
 

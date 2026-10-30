@@ -1,6 +1,9 @@
 package events
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,6 +124,91 @@ func TestStatusAndEnvCarryPayload(t *testing.T) {
 		t.Fatal("事件应该带时间戳")
 	}
 }
+
+func TestFileSinkWritesDailyFile(t *testing.T) {
+	dir := t.TempDir()
+	sink, err := NewFileSink(dir)
+	if err != nil {
+		t.Fatalf("NewFileSink: %v", err)
+	}
+	bus := New(20)
+	bus.SetSink(sink)
+
+	bus.Info("core", "第一条日志")
+	percent := 42.0
+	bus.ProgressBytes("xtts-v2", "download", &percent, "下载中", nil)
+	bus.Warn("pip", "装依赖失败")
+
+	path := sink.File(time.Now())
+	if filepath.Base(path) != time.Now().Format("2006-01-02")+".log" {
+		t.Fatalf("按天分文件的名字不对：%s", path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读日志文件: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("应该有 3 行，实际 %d 行：\n%s", len(lines), raw)
+	}
+	if !strings.Contains(lines[0], "info") || !strings.Contains(lines[0], "core") || !strings.Contains(lines[0], "第一条日志") {
+		t.Fatalf("日志行不对：%q", lines[0])
+	}
+	if !strings.Contains(lines[1], "xtts-v2/download") || !strings.Contains(lines[1], "42%") {
+		t.Fatalf("进度行不对：%q", lines[1])
+	}
+	if !strings.Contains(lines[2], "warn") || !strings.Contains(lines[2], "pip") {
+		t.Fatalf("warn 行不对：%q", lines[2])
+	}
+	for _, line := range lines {
+		if !strings.HasPrefix(line, time.Now().Format("2006-01-02")+" ") {
+			t.Fatalf("每行都该带日期时间：%q", line)
+		}
+	}
+}
+
+func TestFileSinkRotatesByDay(t *testing.T) {
+	sink, err := NewFileSink(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileSink: %v", err)
+	}
+	day1 := time.Date(2026, 10, 29, 23, 59, 0, 0, time.Local)
+	day2 := day1.Add(2 * time.Minute)
+	sink.Write(Event{Type: TypeLog, Ts: day1.UnixMilli(), Source: "core", Level: "info", Message: strPtr("昨天的")})
+	sink.Write(Event{Type: TypeLog, Ts: day2.UnixMilli(), Source: "core", Level: "info", Message: strPtr("今天的")})
+	defer sink.Close()
+
+	first, err := os.ReadFile(filepath.Join(sink.Dir(), "2026-10-29.log"))
+	if err != nil || !strings.Contains(string(first), "昨天的") {
+		t.Fatalf("29 号的文件不对：%v / %s", err, first)
+	}
+	second, err := os.ReadFile(filepath.Join(sink.Dir(), "2026-10-30.log"))
+	if err != nil || !strings.Contains(string(second), "今天的") {
+		t.Fatalf("30 号的文件不对：%v / %s", err, second)
+	}
+}
+
+func TestFileSinkSkipsRepeatedProgress(t *testing.T) {
+	sink, err := NewFileSink(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileSink: %v", err)
+	}
+	now := time.Now().UnixMilli()
+	sink.Write(Event{Type: TypeProgress, Ts: now, Source: "xtts", Stage: "download", Percent: floatPtr(40), Message: strPtr("下载中")})
+	sink.Write(Event{Type: TypeProgress, Ts: now, Source: "xtts", Stage: "download", Percent: floatPtr(40), Message: strPtr("下载中")})
+	sink.Write(Event{Type: TypeProgress, Ts: now, Source: "xtts", Stage: "download", Percent: floatPtr(41), Message: strPtr("下载中")})
+	defer sink.Close()
+
+	raw, err := os.ReadFile(sink.File(time.Now()))
+	if err != nil {
+		t.Fatalf("读日志文件: %v", err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(raw)), "\n"); len(lines) != 2 {
+		t.Fatalf("重复的进度不该写第二遍，实际 %d 行：\n%s", len(lines), raw)
+	}
+}
+
+func floatPtr(value float64) *float64 { return &value }
 
 func messages(list []Event) []string {
 	out := make([]string, 0, len(list))

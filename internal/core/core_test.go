@@ -1,11 +1,16 @@
 package core
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/bluefrog/tts-manager/internal/events"
+	"github.com/bluefrog/tts-manager/internal/gpu"
 	"github.com/bluefrog/tts-manager/internal/models"
 )
 
@@ -36,6 +41,23 @@ func TestHumanBytes(t *testing.T) {
 		if got := HumanBytes(bytes); got != want {
 			t.Errorf("HumanBytes(%d) = %q, want %q", bytes, got, want)
 		}
+	}
+}
+
+func TestInitWritesDailyLogFile(t *testing.T) {
+	c := newCore(t)
+
+	path := filepath.Join(c.Paths.LogsDir(), time.Now().Format("2006-01-02")+".log")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("logs/<日期>.log 应该被创建：%v", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "数据目录：") {
+		t.Fatalf("日志文件里应该有启动那几条：\n%s", text)
+	}
+	if !strings.Contains(text, "日志文件：") {
+		t.Fatalf("日志文件里应该指出自己写在哪：\n%s", text)
 	}
 }
 
@@ -299,3 +321,187 @@ func TestLocalDirOptionSkipsDownload(t *testing.T) {
 }
 
 func strPtr(value string) *string { return &value }
+
+// blockedByGPU 只在「确定没有 CUDA」时挡；探测不确定就放行，别误报。
+func TestBlockedByGPU(t *testing.T) {
+	gpuModel := models.ModelSpec{ID: "breeze", RequiresGPU: true}
+	cpuModel := models.ModelSpec{ID: "kokoro"}
+
+	cases := []struct {
+		name    string
+		spec    models.ModelSpec
+		info    gpu.Info
+		blocked bool
+	}{
+		{"没显卡的 GPU 模型要挡", gpuModel, gpu.Info{Known: true, Available: false, Reason: "没有 NVIDIA 显卡"}, true},
+		{"有显卡就放行", gpuModel, gpu.Info{Known: true, Available: true}, false},
+		{"探测不确定时放行", gpuModel, gpu.Info{Known: false}, false},
+		{"CPU 模型永远放行", cpuModel, gpu.Info{Known: true, Available: false}, false},
+	}
+	for _, c := range cases {
+		blocked, why := blockedByGPU(c.spec, c.info)
+		if blocked != c.blocked {
+			t.Errorf("%s: blocked = %v，想要 %v", c.name, blocked, c.blocked)
+		}
+		if blocked && !strings.Contains(why, "kokoro") {
+			t.Errorf("%s: 拒绝原因里要给出能跑的替代模型，实际 %q", c.name, why)
+		}
+	}
+}
+
+func TestSynthExtraRejectsTextWithoutAudio(t *testing.T) {
+	c := newCore(t)
+	_, err := c.synthExtra(models.ModelSpec{ID: "xtts", Clone: true}, SynthRequest{RefText: "你好"})
+	if err == nil || !strings.Contains(err.Error(), "参考音频") {
+		t.Fatalf("只有参考文本应该报错，实际 %v", err)
+	}
+}
+
+func TestSynthExtraRejectsNonCloneModel(t *testing.T) {
+	c := newCore(t)
+	spec := models.ModelSpec{ID: "kokoro", Name: "Kokoro-82M"}
+	_, err := c.synthExtra(spec, SynthRequest{RefAudio: "clone-abc.wav"})
+	if err == nil {
+		t.Fatal("不能克隆的模型应该报错")
+	}
+	if !strings.Contains(err.Error(), "xtts-v2") {
+		t.Fatalf("报错里应该给出能克隆的模型，实际 %v", err)
+	}
+}
+
+func TestSynthExtraResolvesStoredVoice(t *testing.T) {
+	c := newCore(t)
+	if c.Voices == nil {
+		t.Fatal("Core 应该带一个参考音频库")
+	}
+	saved, err := c.SaveVoice("ref.wav", bytes.NewReader(testWAV(1)))
+	if err != nil {
+		t.Fatalf("SaveVoice: %v", err)
+	}
+	raw, err := c.synthExtra(models.ModelSpec{ID: "xtts", Clone: true}, SynthRequest{
+		RefAudio: saved.ID,
+		RefText:  "  参考文本  ",
+	})
+	if err != nil {
+		t.Fatalf("synthExtra: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("extra 应该是合法 JSON: %v", err)
+	}
+	path, _ := payload["ref_audio"].(string)
+	if !filepath.IsAbs(path) {
+		t.Fatalf("ref_audio 应该是绝对路径，实际 %q", path)
+	}
+	if filepath.Base(path) != saved.ID {
+		t.Fatalf("ref_audio 应该指向库里那条，实际 %q", path)
+	}
+	if payload["ref_text"] != "参考文本" {
+		t.Fatalf("ref_text 应该被 trim 后带上，实际 %v", payload["ref_text"])
+	}
+}
+
+func TestSynthExtraAcceptsAbsolutePath(t *testing.T) {
+	c := newCore(t)
+	path := filepath.Join(t.TempDir(), "ref.wav")
+	if err := os.WriteFile(path, []byte(testWAV(1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := c.synthExtra(models.ModelSpec{ID: "xtts", Clone: true}, SynthRequest{RefAudio: path})
+	if err != nil {
+		t.Fatalf("绝对路径应该放行: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["ref_audio"] != path {
+		t.Fatalf("ref_audio 应该原样带上，实际 %v", payload["ref_audio"])
+	}
+	if _, ok := payload["ref_text"]; ok {
+		t.Fatal("没给参考文本时不该塞 ref_text")
+	}
+}
+
+func TestSynthExtraKeepsUserExtra(t *testing.T) {
+	c := newCore(t)
+	path := filepath.Join(t.TempDir(), "ref.wav")
+	if err := os.WriteFile(path, []byte(testWAV(1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := c.synthExtra(models.ModelSpec{ID: "xtts", Clone: true}, SynthRequest{
+		RefAudio: path,
+		Extra:    json.RawMessage(`{"guidance_scale":1.5}`),
+	})
+	if err != nil {
+		t.Fatalf("synthExtra: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["guidance_scale"] != 1.5 {
+		t.Fatalf("用户 extra 应该保留，实际 %v", payload)
+	}
+	if payload["ref_audio"] != path {
+		t.Fatalf("ref_audio 应该合并进去，实际 %v", payload)
+	}
+}
+
+func TestSynthExtraWithoutRefAudioKeepsExtra(t *testing.T) {
+	c := newCore(t)
+	in := json.RawMessage(`{"temperature":0.3}`)
+	raw, err := c.synthExtra(models.ModelSpec{ID: "kokoro"}, SynthRequest{Extra: in})
+	if err != nil {
+		t.Fatalf("synthExtra: %v", err)
+	}
+	if string(raw) != string(in) {
+		t.Fatalf("没有参考音频时应该原样透传，实际 %s", raw)
+	}
+	if raw, err := c.synthExtra(models.ModelSpec{ID: "kokoro"}, SynthRequest{}); err != nil || raw != nil {
+		t.Fatalf("什么都没有时应该返回 nil，实际 %s / %v", raw, err)
+	}
+}
+
+func TestVoicesCRUD(t *testing.T) {
+	c := newCore(t)
+	saved, err := c.SaveVoice("ref.wav", bytes.NewReader(testWAV(1)))
+	if err != nil {
+		t.Fatalf("SaveVoice: %v", err)
+	}
+	list, err := c.ListVoices()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListVoices = %v, %v", list, err)
+	}
+	if err := c.DeleteVoice(saved.ID); err != nil {
+		t.Fatalf("DeleteVoice: %v", err)
+	}
+	list, _ = c.ListVoices()
+	if len(list) != 0 {
+		t.Fatalf("删完应该是空的，实际 %+v", list)
+	}
+}
+
+// testWAV 造一段 16bit 单声道 PCM wav（16 kHz）。
+func testWAV(seconds int) []byte {
+	const rate = 16000
+	data := make([]byte, seconds*rate*2)
+	out := make([]byte, 0, 44+len(data))
+	put32 := func(v uint32) {
+		out = append(out, byte(v), byte(v>>8), byte(v>>16), byte(v>>24))
+	}
+	put16 := func(v uint16) { out = append(out, byte(v), byte(v>>8)) }
+	out = append(out, "RIFF"...)
+	put32(uint32(36 + len(data)))
+	out = append(out, "WAVEfmt "...)
+	put32(16)
+	put16(1)
+	put16(1)
+	put32(rate)
+	put32(rate * 2)
+	put16(2)
+	put16(16)
+	out = append(out, "data"...)
+	put32(uint32(len(data)))
+	return append(out, data...)
+}

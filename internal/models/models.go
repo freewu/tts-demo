@@ -4,6 +4,7 @@ package models
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -22,21 +23,25 @@ type Voice struct {
 
 // ModelSpec 是清单里的一条模型定义。
 type ModelSpec struct {
-	ID          string         `toml:"id" json:"id"`
-	Name        string         `toml:"name" json:"name"`
-	Engine      string         `toml:"engine" json:"engine"`
-	Repo        string         `toml:"repo" json:"repo"`
-	Description string         `toml:"description" json:"description"`
-	Languages   []string       `toml:"languages" json:"languages"`
-	Voices      []Voice        `toml:"voices" json:"voices"`
-	SampleRate  uint32         `toml:"sample_rate" json:"sample_rate"`
-	Extras      []string       `toml:"extras" json:"extras"`
-	RequiresGPU bool           `toml:"requires_gpu" json:"requires_gpu"`
-	SizeHint    string         `toml:"size_hint" json:"size_hint"`
-	Tags        []string       `toml:"tags" json:"tags"`
-	Featured    bool           `toml:"featured" json:"featured"`
-	Probe       bool           `toml:"probe" json:"probe"`
-	Options     map[string]any `toml:"options" json:"options"`
+	ID          string   `toml:"id" json:"id"`
+	Name        string   `toml:"name" json:"name"`
+	Engine      string   `toml:"engine" json:"engine"`
+	Repo        string   `toml:"repo" json:"repo"`
+	Description string   `toml:"description" json:"description"`
+	Languages   []string `toml:"languages" json:"languages"`
+	Voices      []Voice  `toml:"voices" json:"voices"`
+	SampleRate  uint32   `toml:"sample_rate" json:"sample_rate"`
+	Extras      []string `toml:"extras" json:"extras"`
+	RequiresGPU bool     `toml:"requires_gpu" json:"requires_gpu"`
+	// Platforms 限定这条模型只在某些系统上出现（`["windows"]`）。空表示不限。
+	Platforms []string `toml:"platforms" json:"platforms"`
+	// Clone 表示这个模型能做零样本克隆（需要一段参考音频）。
+	Clone    bool           `toml:"clone" json:"clone"`
+	SizeHint string         `toml:"size_hint" json:"size_hint"`
+	Tags     []string       `toml:"tags" json:"tags"`
+	Featured bool           `toml:"featured" json:"featured"`
+	Probe    bool           `toml:"probe" json:"probe"`
+	Options  map[string]any `toml:"options" json:"options"`
 }
 
 // OptionsJSON 返回透传给 worker 的引擎参数（永不返回 nil）。
@@ -124,8 +129,14 @@ func Load(p *paths.Paths, builtin string) (*Catalog, error) {
 		if spec.Extras == nil {
 			spec.Extras = []string{}
 		}
+		if spec.Platforms == nil {
+			spec.Platforms = []string{}
+		}
 		if spec.Tags == nil {
 			spec.Tags = []string{}
+		}
+		if !PlatformAllowed(spec) {
+			continue
 		}
 		out = append(out, spec)
 	}
@@ -133,6 +144,25 @@ func Load(p *paths.Paths, builtin string) (*Catalog, error) {
 		return nil, fmt.Errorf("模型清单为空")
 	}
 	return &Catalog{models: out, sources: sources}, nil
+}
+
+// Platform 是当前系统名，测试里可以临时改（默认 runtime.GOOS）。
+var Platform = runtime.GOOS
+
+// PlatformAllowed 判断一条模型在当前系统上要不要出现在列表里。
+//
+// 空 Platforms = 全平台可见；否则要包含当前系统（`windows` / `linux` / `darwin`）。
+// 典型用法：`edge-tts` 只在 Windows 上露出，其它系统干脆别让人看见。
+func PlatformAllowed(spec ModelSpec) bool {
+	if len(spec.Platforms) == 0 {
+		return true
+	}
+	for _, name := range spec.Platforms {
+		if strings.EqualFold(strings.TrimSpace(name), Platform) {
+			return true
+		}
+	}
+	return false
 }
 
 // All 返回全部模型（顺序稳定）。

@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +17,30 @@ import (
 
 	"github.com/bluefrog/tts-manager/internal/core"
 )
+
+// testWAV 造一段 16bit 单声道 PCM wav（16 kHz）。
+func testWAV(seconds int) []byte {
+	const rate = 16000
+	data := make([]byte, seconds*rate*2)
+	out := make([]byte, 0, 44+len(data))
+	put32 := func(v uint32) {
+		out = append(out, byte(v), byte(v>>8), byte(v>>16), byte(v>>24))
+	}
+	put16 := func(v uint16) { out = append(out, byte(v), byte(v>>8)) }
+	out = append(out, "RIFF"...)
+	put32(uint32(36 + len(data)))
+	out = append(out, "WAVEfmt "...)
+	put32(16)
+	put16(1)
+	put16(1)
+	put32(rate)
+	put32(rate * 2)
+	put16(2)
+	put16(16)
+	out = append(out, "data"...)
+	put32(uint32(len(data)))
+	return append(out, data...)
+}
 
 func newServer(t *testing.T) *Server {
 	t.Helper()
@@ -320,4 +348,105 @@ func (r *syncRecorder) body() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.buf.String()
+}
+
+func TestVoicesEndpoints(t *testing.T) {
+	s := newServer(t)
+
+	rec := do(t, s, http.MethodGet, "/api/voices", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("空库应该 200，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+	body := decode(t, rec)
+	if list, ok := body["voices"].([]any); !ok || len(list) != 0 {
+		t.Fatalf("空库应该返回空数组，实际 %v", body["voices"])
+	}
+	if body["dir"] != s.Core.Paths.VoicesDir() {
+		t.Fatalf("dir = %v, 想要 %v", body["dir"], s.Core.Paths.VoicesDir())
+	}
+
+	// multipart 上传（web 端）
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, err := mw.CreateFormFile("file", "我的录音.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(testWAV(1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/voices", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	upload := httptest.NewRecorder()
+	s.Handler().ServeHTTP(upload, req)
+	if upload.Code != http.StatusOK {
+		t.Fatalf("上传应该 200，得到 %d：%s", upload.Code, upload.Body.String())
+	}
+	saved := decode(t, upload)
+	id, _ := saved["id"].(string)
+	if id == "" {
+		t.Fatalf("上传结果里应该有 id：%v", saved)
+	}
+	if saved["name"] != "我的录音" {
+		t.Fatalf("展示名应该来自原始文件名，实际 %v", saved["name"])
+	}
+
+	// 列表里能看到
+	body = decode(t, do(t, s, http.MethodGet, "/api/voices", ""))
+	if list, _ := body["voices"].([]any); len(list) != 1 {
+		t.Fatalf("列表里应该有一条，实际 %v", body["voices"])
+	}
+
+	// 删掉
+	rec = do(t, s, http.MethodDelete, "/api/voices/"+id, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("删除应该 204，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+	body = decode(t, do(t, s, http.MethodGet, "/api/voices", ""))
+	if list, _ := body["voices"].([]any); len(list) != 0 {
+		t.Fatalf("删完应该空了，实际 %v", body["voices"])
+	}
+
+	// 再删一次：404
+	rec = do(t, s, http.MethodDelete, "/api/voices/"+id, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("重复删除应该 404，得到 %d", rec.Code)
+	}
+}
+
+func TestVoiceImportByPath(t *testing.T) {
+	s := newServer(t)
+	src := filepath.Join(t.TempDir(), "ref.wav")
+	if err := os.WriteFile(src, testWAV(1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := do(t, s, http.MethodPost, "/api/voices", `{"path":`+strconv.Quote(src)+`}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("按路径导入应该 200，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+	body := decode(t, rec)
+	if body["name"] != "ref" {
+		t.Fatalf("导入后的展示名应该是 ref，实际 %v", body["name"])
+	}
+
+	rec = do(t, s, http.MethodPost, "/api/voices", `{"path":"/nope/ref.wav"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("路径不存在应该 400，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSynthesizeRefAudioGating(t *testing.T) {
+	s := newServer(t)
+	// mock 模型不能克隆：给了 ref_audio 要明确拒绝
+	rec := do(t, s, http.MethodPost, "/api/synthesize",
+		`{"model":"mock","text":"你好","ref_audio":"clone-abc.wav"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("不能克隆的模型应该 400，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "xtts-v2") {
+		t.Fatalf("拒绝原因里应该提示能克隆的模型：%s", rec.Body.String())
+	}
 }

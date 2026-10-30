@@ -3,7 +3,9 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,12 +14,14 @@ import (
 
 	tts "github.com/bluefrog/tts-manager"
 	"github.com/bluefrog/tts-manager/internal/events"
+	"github.com/bluefrog/tts-manager/internal/gpu"
 	"github.com/bluefrog/tts-manager/internal/history"
 	"github.com/bluefrog/tts-manager/internal/hub"
 	"github.com/bluefrog/tts-manager/internal/models"
 	"github.com/bluefrog/tts-manager/internal/paths"
 	"github.com/bluefrog/tts-manager/internal/pyenv"
 	"github.com/bluefrog/tts-manager/internal/pythons"
+	"github.com/bluefrog/tts-manager/internal/voices"
 	"github.com/bluefrog/tts-manager/internal/worker"
 )
 
@@ -104,6 +108,10 @@ type NotReadyError struct {
 
 func (e *NotReadyError) Error() string { return e.Message }
 
+// ErrInvalidInput 表示用户给的参数不合法（比如给不能克隆的模型塞参考音频），
+// 对应 HTTP 400。用 %w 包一层细节，界面直接显示整句话。
+var ErrInvalidInput = errors.New("请求参数有误")
+
 // UnknownModelError 表示 id 不在清单里，对应 HTTP 404（而不是 500）。
 type UnknownModelError struct {
 	ID string
@@ -151,15 +159,24 @@ type ModelInfo struct {
 	WeightsCached bool          `json:"weights_cached"`
 	Weights       WeightsStatus `json:"weights"`
 	Hub           *hub.RepoInfo `json:"hub"`
+	// Usable 表示本机能不能跑这个模型（false 时 BlockedReason 说明原因）。
+	Usable bool `json:"usable"`
+	// BlockedReason 是「本机跑不了」的人话解释（例如没有 NVIDIA 显卡）。
+	BlockedReason string `json:"blocked_reason,omitempty"`
 }
 
 // SynthRequest 是一次合成请求。
 type SynthRequest struct {
-	Model string          `json:"model"`
-	Text  string          `json:"text"`
-	Voice *string         `json:"voice,omitempty"`
-	Speed float32         `json:"speed"`
-	Extra json.RawMessage `json:"extra,omitempty"`
+	Model string  `json:"model"`
+	Text  string  `json:"text"`
+	Voice *string `json:"voice,omitempty"`
+	Speed float32 `json:"speed"`
+	// RefAudio 是克隆音色的参考音频：参考音频库里的 id（文件名），
+	// 也可以直接给本机绝对路径（桌面壳粘贴路径时用）。
+	RefAudio string `json:"ref_audio,omitempty"`
+	// RefText 是参考音频对应的文字（Breeze / Qwen3-TTS 克隆要用，其它引擎忽略）。
+	RefText string          `json:"ref_text,omitempty"`
+	Extra   json.RawMessage `json:"extra,omitempty"`
 }
 
 // SynthResponse 是一次合成的结果。
@@ -181,8 +198,11 @@ type Core struct {
 	Pythons *pythons.Manager
 	Events  *events.EventBus
 	Hub     *hub.Client
+	// Voices 是克隆音色的参考音频库（<root>/voices）。
+	Voices *voices.Store
 
 	mu        sync.Mutex
+	jobs      *jobStore
 	workers   map[string]*worker.Worker
 	runtime   map[string]*ModelRuntime
 	hubCache  map[string]*hub.RepoInfo
@@ -230,8 +250,18 @@ func InitWith(root *string) (*Core, error) {
 	selected := python.Selected()
 	env.SetBase(selected)
 	bus := events.Default()
+	// 事件同时落一份到 logs/yyyy-mm-dd.log：出问题时用户能直接把那天的文件发过来
+	sink, sinkErr := events.NewFileSink(p.LogsDir())
+	if sinkErr != nil {
+		bus.Warn("core", "日志文件写不了："+sinkErr.Error())
+	} else {
+		bus.SetSink(sink)
+	}
 
 	bus.Info("core", "数据目录："+p.Root)
+	if sinkErr == nil {
+		bus.Info("core", "日志文件："+sink.File(time.Now()))
+	}
 	bus.Info("core", "模型清单来源："+strings.Join(catalog.Sources(), " -> "))
 	if selected != nil {
 		bus.Info("core", "基础解释器（应用选择）："+*selected)
@@ -246,6 +276,8 @@ func InitWith(root *string) (*Core, error) {
 		Pythons:   python,
 		Events:    bus,
 		Hub:       hub.New(os.Getenv("HF_ENDPOINT")),
+		Voices:    voices.New(p.VoicesDir()),
+		jobs:      newJobStore(),
 		workers:   map[string]*worker.Worker{},
 		runtime:   map[string]*ModelRuntime{},
 		hubCache:  map[string]*hub.RepoInfo{},
@@ -716,6 +748,14 @@ func (c *Core) Models(refreshHub bool) []ModelInfo {
 			hubTotal = info.TotalBytes
 		}
 		weights := c.WeightsStatus(spec, runtime.Downloading(), hubTotal)
+		blocked, why := blockedByGPU(spec, c.GPU(false))
+		if !blocked {
+			// engine = "external" 的模型（Fish / IndexTTS）本应用根本不跑，
+			// 列表里就把按钮禁掉，别让用户以为点「下载」有用
+			if err := blockedByEngine(spec); err != nil {
+				blocked, why = true, err.Error()
+			}
+		}
 		out = append(out, ModelInfo{
 			ModelSpec:     spec,
 			Runtime:       runtime,
@@ -724,9 +764,71 @@ func (c *Core) Models(refreshHub bool) []ModelInfo {
 			WeightsCached: weights.Ready(),
 			Weights:       weights,
 			Hub:           info,
+			Usable:        !blocked,
+			BlockedReason: why,
 		})
 	}
 	return out
+}
+
+// GPU 返回本机 CUDA 探测结果（带缓存，refresh 强制重探）。
+//
+// 探测本身要起子进程（venv python 里 import torch 大概几百毫秒），所以只在
+// 用户点「下载 / 启用」和刷模型列表时用，别放进合成热路径。
+func (c *Core) GPU(refresh bool) gpu.Info {
+	venvPython := ""
+	if status := c.EnvStatus(); status.VenvPython != nil {
+		venvPython = *status.VenvPython
+	}
+	return gpu.Probe(venvPython, refresh)
+}
+
+// checkUsable 挡住「本机根本跑不了」的模型：宁可在点按钮的时候就说清楚，
+// 也别让用户先下 10 GB 权重、装几个 GB 依赖，最后在 load 阶段炸。
+func (c *Core) checkUsable(spec models.ModelSpec) error {
+	if err := blockedByEngine(spec); err != nil {
+		return err
+	}
+	if blocked, why := blockedByGPU(spec, c.GPU(false)); blocked {
+		return fmt.Errorf("%s 在本机跑不了：%s", spec.Name, why)
+	}
+	return nil
+}
+
+// blockedByEngine 挡住 engine = "external" 的模型（Fish Speech S2 Pro、IndexTTS 2）。
+//
+// 这些模型必须用官方仓库单独跑（SGLang / 旧版 torch / python < 3.12），
+// 塞不进这里共用的 venv。清单里只登记元数据 + options.hint（官方命令），
+// 所以在点「下载」的第一秒就拒绝，别浪费几十 GB 流量和磁盘。
+func blockedByEngine(spec models.ModelSpec) error {
+	if spec.Engine != "external" {
+		return nil
+	}
+	hint, _ := spec.Options["hint"].(string)
+	docs, _ := spec.Options["docs"].(string)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s 没有内置引擎：这个模型需要用官方代码单独跑，本应用不能下载/启用。", spec.Name)
+	if hint != "" {
+		b.WriteString("\n" + hint)
+	}
+	if docs != "" {
+		b.WriteString("\n官方说明：" + docs)
+	}
+	b.WriteString("\n想看其它模型能不能跑，可以换 kokoro-82m / chattts / xtts-v2 / edge-tts。")
+	return errors.New(b.String())
+}
+
+// blockedByGPU 判断一条模型是否被「没有 CUDA」挡住。
+// 探测不确定（Known=false）时一律放行——宁可让用户试，也不误报。
+func blockedByGPU(spec models.ModelSpec, info gpu.Info) (bool, string) {
+	if !spec.RequiresGPU || info.Available || !info.Known {
+		return false, ""
+	}
+	reason := info.Reason
+	if reason == "" {
+		reason = "没有检测到可用的 CUDA 设备"
+	}
+	return true, reason + "。这个模型必须用 NVIDIA 显卡，本机跑不了；想听声音可以换 xtts-v2 / kokoro / chattts / edge-tts 这类能跑 CPU 的模型。"
 }
 
 // Model 返回单个模型的详情。
@@ -779,6 +881,10 @@ func (c *Core) SetupEnv(modelID *string) error {
 func (c *Core) Prepare(id string) error {
 	spec, err := c.Spec(id)
 	if err != nil {
+		return err
+	}
+
+	if err := c.checkUsable(spec); err != nil {
 		return err
 	}
 
@@ -870,6 +976,10 @@ func (c *Core) Activate(id string) (ModelRuntime, error) {
 
 	spec, err := c.Spec(id)
 	if err != nil {
+		return ModelRuntime{}, err
+	}
+
+	if err := c.checkUsable(spec); err != nil {
 		return ModelRuntime{}, err
 	}
 
@@ -995,11 +1105,36 @@ func (c *Core) DeactivateAll() {
 }
 
 // Synthesize 合成一段语音。
-func (c *Core) Synthesize(req SynthRequest) (SynthResponse, error) {
+// validateSynth 是同步 / 异步两条合成入口共用的前置校验。
+//
+// 参数校验必须在激活之前做完：不能克隆的模型给了 ref_audio 是纯参数错误，
+// 不该为了报这个错去下载/加载模型。
+func (c *Core) validateSynth(req SynthRequest) (models.ModelSpec, error) {
 	if strings.TrimSpace(req.Text) == "" {
-		return SynthResponse{}, fmt.Errorf("文本不能为空")
+		return models.ModelSpec{}, ErrInvalidInput
 	}
 	spec, err := c.Spec(req.Model)
+	if err != nil {
+		return models.ModelSpec{}, err
+	}
+	if _, err := c.synthExtra(spec, req); err != nil {
+		return models.ModelSpec{}, err
+	}
+	return spec, nil
+}
+
+func (c *Core) Synthesize(req SynthRequest) (SynthResponse, error) {
+	spec, err := c.validateSynth(req)
+	if err != nil {
+		return SynthResponse{}, err
+	}
+
+	voice := req.Voice
+	if voice == nil && len(spec.Voices) > 0 {
+		first := spec.Voices[0].ID
+		voice = &first
+	}
+	extra, err := c.synthExtra(spec, req)
 	if err != nil {
 		return SynthResponse{}, err
 	}
@@ -1020,12 +1155,6 @@ func (c *Core) Synthesize(req SynthRequest) (SynthResponse, error) {
 		return SynthResponse{}, fmt.Errorf("模型未激活: %s", spec.ID)
 	}
 
-	voice := req.Voice
-	if voice == nil && len(spec.Voices) > 0 {
-		first := spec.Voices[0].ID
-		voice = &first
-	}
-
 	speed := req.Speed
 	if speed <= 0 {
 		speed = 1
@@ -1036,7 +1165,7 @@ func (c *Core) Synthesize(req SynthRequest) (SynthResponse, error) {
 		Voice:  voice,
 		Speed:  speed,
 		Format: &format,
-		Extra:  req.Extra,
+		Extra:  extra,
 	}
 
 	running := "合成中"
@@ -1082,6 +1211,109 @@ func (c *Core) Synthesize(req SynthRequest) (SynthResponse, error) {
 		Duration:   result.Duration,
 		Meta:       meta,
 	}, nil
+}
+
+// synthExtra 把请求里的克隆参考音频换成绝对路径，并和 extra 合并。
+//
+// 只有清单里标了 `clone = true` 的模型才接受参考音频；路径既可以是
+// 参考音频库里的一条（文件名），也可以直接是本机绝对路径。
+func (c *Core) synthExtra(spec models.ModelSpec, req SynthRequest) (json.RawMessage, error) {
+	ref := strings.TrimSpace(req.RefAudio)
+	refText := strings.TrimSpace(req.RefText)
+	if ref == "" && refText != "" {
+		return nil, fmt.Errorf("%w：给了参考文本却没有参考音频，克隆音色需要先选一段参考音频", ErrInvalidInput)
+	}
+
+	payload := map[string]any{}
+	if len(req.Extra) > 0 {
+		if err := json.Unmarshal(req.Extra, &payload); err != nil {
+			return nil, fmt.Errorf("extra 不是合法 JSON: %w", err)
+		}
+	}
+	if ref == "" {
+		if len(req.Extra) > 0 {
+			return req.Extra, nil
+		}
+		return nil, nil
+	}
+
+	if !spec.Clone {
+		return nil, fmt.Errorf("%w：%s 不支持克隆音色，换个能克隆的模型（xtts-v2 / chattts / qwen3-tts / breeze-tts-2）", ErrInvalidInput, spec.Name)
+	}
+	path, err := c.resolveRefAudio(ref)
+	if err != nil {
+		return nil, fmt.Errorf("%w：%s", ErrInvalidInput, err)
+	}
+	payload["ref_audio"] = path
+	if refText != "" {
+		payload["ref_text"] = refText
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// resolveRefAudio 把「参考音频库里的 id」或「本机绝对路径」换成可用的绝对路径。
+func (c *Core) resolveRefAudio(ref string) (string, error) {
+	// 绝对路径 + 文件存在：直接放行（桌面壳粘贴路径就是这么用的）
+	if filepath.IsAbs(ref) {
+		if info, err := os.Stat(ref); err == nil && !info.IsDir() {
+			return ref, nil
+		}
+		return "", fmt.Errorf("参考音频不存在：%s", ref)
+	}
+	if c.Voices == nil {
+		return "", errors.New("参考音频目录没初始化")
+	}
+	return c.Voices.Resolve(ref)
+}
+
+// Voices 返回参考音频库（不存在时返回空列表，不报错）。
+func (c *Core) ListVoices() ([]voices.Voice, error) {
+	if c.Voices == nil {
+		return []voices.Voice{}, nil
+	}
+	return c.Voices.List()
+}
+
+// SaveVoice 存一条上传的参考音频。
+func (c *Core) SaveVoice(name string, r io.Reader) (voices.Voice, error) {
+	if c.Voices == nil {
+		return voices.Voice{}, errors.New("参考音频目录没初始化")
+	}
+	voice, err := c.Voices.Save(name, r)
+	if err != nil {
+		return voices.Voice{}, err
+	}
+	c.Events.Info("voices", "已保存参考音频："+voice.ID)
+	return voice, nil
+}
+
+// ImportVoice 把本机上已有的音频复制进库。
+func (c *Core) ImportVoice(path string) (voices.Voice, error) {
+	if c.Voices == nil {
+		return voices.Voice{}, errors.New("参考音频目录没初始化")
+	}
+	voice, err := c.Voices.Import(path)
+	if err != nil {
+		return voices.Voice{}, err
+	}
+	c.Events.Info("voices", "已导入参考音频："+voice.ID)
+	return voice, nil
+}
+
+// DeleteVoice 删掉一条参考音频。
+func (c *Core) DeleteVoice(id string) error {
+	if c.Voices == nil {
+		return errors.New("参考音频目录没初始化")
+	}
+	if err := c.Voices.Delete(id); err != nil {
+		return err
+	}
+	c.Events.Info("voices", "已删除参考音频："+id)
+	return nil
 }
 
 // ---------------------------------------------------------------- 目录设置

@@ -174,3 +174,68 @@ func TestDevConfigFileFindsRepoCatalog(t *testing.T) {
 		t.Fatalf("DevConfigFile = %q, want %q", got, file)
 	}
 }
+
+func TestPlatformAllowed(t *testing.T) {
+	cases := []struct {
+		platforms []string
+		goos      string
+		want      bool
+	}{
+		{nil, "windows", true},
+		{[]string{}, "linux", true},
+		{[]string{"windows"}, "windows", true},
+		{[]string{"windows"}, "linux", false},
+		{[]string{"Windows"}, "windows", true}, // 大小写不敏感
+		{[]string{"linux", "darwin"}, "darwin", true},
+		{[]string{"linux", "darwin"}, "windows", false},
+	}
+	for _, c := range cases {
+		old := Platform
+		Platform = c.goos
+		got := PlatformAllowed(ModelSpec{Platforms: c.platforms})
+		Platform = old
+		if got != c.want {
+			t.Errorf("PlatformAllowed(%v) on %s = %v，想要 %v", c.platforms, c.goos, got, c.want)
+		}
+	}
+}
+
+// edge-tts 只该在 Windows 上出现：别的平台直接不加载，前端拿不到这条。
+func TestLoadFiltersByPlatform(t *testing.T) {
+	old := Platform
+	defer func() { Platform = old }()
+
+	catalog := `
+[[models]]
+id = "edge-tts"
+name = "Edge TTS"
+engine = "edge"
+platforms = ["windows"]
+
+[[models]]
+id = "mock"
+name = "Mock"
+engine = "mock"
+`
+	p := newPaths(t)
+	Platform = "windows"
+	win, err := Load(p, catalog)
+	if err != nil {
+		t.Fatalf("Load(windows): %v", err)
+	}
+	if _, ok := win.Get("edge-tts"); !ok {
+		t.Fatal("Windows 上应该有 edge-tts")
+	}
+
+	Platform = "linux"
+	linux, err := Load(p, catalog)
+	if err != nil {
+		t.Fatalf("Load(linux): %v", err)
+	}
+	if _, ok := linux.Get("edge-tts"); ok {
+		t.Fatal("非 Windows 上不该有 edge-tts")
+	}
+	if _, ok := linux.Get("mock"); !ok {
+		t.Fatal("不限平台的模型不该被过滤掉")
+	}
+}

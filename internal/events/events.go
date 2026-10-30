@@ -52,12 +52,18 @@ func nowMS() int64 { return time.Now().UnixMilli() }
 
 func strPtr(value string) *string { return &value }
 
+// Sink 收每一条事件的落地副本（日志文件）；Emit 在锁外同步调用它。
+type Sink interface {
+	Write(Event)
+}
+
 // EventBus 是环形缓冲 + 广播。
 type EventBus struct {
 	mu       sync.Mutex
 	ring     []Event
 	capacity int
 	subs     map[chan Event]struct{}
+	sink     Sink
 	closed   bool
 }
 
@@ -71,6 +77,14 @@ func New(capacity int) *EventBus {
 
 // Default 是标准容量（500 条）。
 func Default() *EventBus { return New(500) }
+
+// SetSink 让每条事件再多一份落地副本（`logs/yyyy-mm-dd.log`）。
+// 传 nil 关闭落地。
+func (b *EventBus) SetSink(sink Sink) {
+	b.mu.Lock()
+	b.sink = sink
+	b.mu.Unlock()
+}
 
 // Subscribe 订阅新事件，返回取消函数（必须调用，否则泄漏）。
 func (b *EventBus) Subscribe() (<-chan Event, func()) {
@@ -134,7 +148,13 @@ func (b *EventBus) Emit(ev Event) {
 			// 订阅者跟不上就丢这一条，不能阻塞生产者
 		}
 	}
+	sink := b.sink
 	b.mu.Unlock()
+
+	// 落盘在锁外做：写文件比广播慢，不能让所有生产者排队等磁盘
+	if sink != nil {
+		sink.Write(ev)
+	}
 }
 
 // Log 记一条日志。

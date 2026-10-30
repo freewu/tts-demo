@@ -1,0 +1,292 @@
+// Package voices 管理「克隆音色」参考音频库。
+//
+// 零样本克隆（XTTS / Breeze / ChatTTS / Qwen3-TTS Base）都只要一段几秒的
+// 参考音频，所以这里就做一个很薄的目录管理：
+//
+//	<root>/voices/            用户上传 / 导入的参考音频都放这儿
+//
+// 存进来之后 UI 侧只需要拿到文件名（`id`），合成时把 `ref_audio` 传回去，
+// 由 `core.Synthesize` 换成绝对路径交给 worker —— 前端永远不用知道真实路径，
+// 也就没有路径穿越的问题。
+package voices
+
+import (
+	"crypto/sha1"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// ErrNotFound 表示这条参考音频（或这个文件）不存在，API 层映射成 404。
+var ErrNotFound = errors.New("参考音频不存在")
+
+// ErrBadInput 表示用户给的东西不合法（格式、体积、路径），API 层映射成 400。
+var ErrBadInput = errors.New("参考音频不合法")
+
+// MaxBytes 是单个参考音频的体积上限：克隆只要几秒，给 32 MiB 已经很宽松了。
+const MaxBytes = 32 << 20
+
+// allowedExts 是允许的参考音频格式。
+//
+// wav / flac 所有引擎都能读（soundfile / wave），mp3 / ogg / m4a 靠
+// torchaudio(torchcodec) 或 libsndfile ≥1.1，读不了时引擎会报错说明。
+var allowedExts = map[string]bool{
+	".wav":  true,
+	".flac": true,
+	".mp3":  true,
+	".ogg":  true,
+	".m4a":  true,
+}
+
+// Voice 是一条参考音频。
+type Voice struct {
+	// ID 是文件名（不含目录），也是前端拿到的标识。
+	ID string `json:"id"`
+	// Name 是展示名：原文件名去掉扩展名。
+	Name string `json:"name"`
+	// Path 是绝对路径（只给界面展示用，合成时用 ID 就行）。
+	Path string `json:"path"`
+	// Size 是字节数。
+	Size int64 `json:"size"`
+	// DurationMS 是时长（只有 wav 能直接算出来，其它格式为 0）。
+	DurationMS uint64 `json:"duration_ms,omitempty"`
+	// CreatedAt 是文件修改时间（用来倒序排）。
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Store 是一个参考音频目录。
+type Store struct{ Dir string }
+
+// New 建一个 store（目录不会立刻创建）。
+func New(dir string) *Store { return &Store{Dir: dir} }
+
+// List 列出目录里的参考音频，最近的排前面。
+func (s *Store) List() ([]Voice, error) {
+	out := []Voice{}
+	if s == nil || s.Dir == "" {
+		return out, nil
+	}
+	entries, err := os.ReadDir(s.Dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return out, nil
+		}
+		return nil, fmt.Errorf("读取参考音频目录失败: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !allowedExts[strings.ToLower(filepath.Ext(entry.Name()))] {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		path := filepath.Join(s.Dir, entry.Name())
+		out = append(out, Voice{
+			ID:         entry.Name(),
+			Name:       displayName(entry.Name()),
+			Path:       path,
+			Size:       info.Size(),
+			DurationMS: wavDurationMS(path),
+			CreatedAt:  info.ModTime(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+// Save 把 reader 里的内容存成一条参考音频。name 只用来取扩展名和展示名。
+func (s *Store) Save(name string, r io.Reader) (Voice, error) {
+	if s == nil || s.Dir == "" {
+		return Voice{}, errors.New("没有配置参考音频目录")
+	}
+	ext := strings.ToLower(filepath.Ext(name))
+	if !allowedExts[ext] {
+		return Voice{}, fmt.Errorf("%w：不支持的格式 %q，请用 wav / flac / mp3 / ogg / m4a", ErrBadInput, ext)
+	}
+	if err := os.MkdirAll(s.Dir, 0o755); err != nil {
+		return Voice{}, fmt.Errorf("创建参考音频目录失败: %w", err)
+	}
+
+	// 先落临时文件：算 sha1 拿稳定的文件名，顺便卡住体积上限。
+	tmp, err := os.CreateTemp(s.Dir, ".upload-*"+ext)
+	if err != nil {
+		return Voice{}, fmt.Errorf("写入失败: %w", err)
+	}
+	defer func() {
+		tmp.Close()
+		os.Remove(tmp.Name()) // 成功时已经 rename 掉了，这里删不到东西
+	}()
+
+	hash := sha1.New()
+	written, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(r, MaxBytes+1))
+	if err != nil {
+		return Voice{}, fmt.Errorf("读取上传内容失败: %w", err)
+	}
+	if written == 0 {
+		return Voice{}, fmt.Errorf("%w：上传的文件是空的", ErrBadInput)
+	}
+	if written > MaxBytes {
+		return Voice{}, fmt.Errorf("%w：体积超限（上限 %d MiB）", ErrBadInput, MaxBytes>>20)
+	}
+	if err := tmp.Close(); err != nil {
+		return Voice{}, fmt.Errorf("写入失败: %w", err)
+	}
+
+	final := fmt.Sprintf("clone-%s%s", hex.EncodeToString(hash.Sum(nil))[:12], ext)
+	path := filepath.Join(s.Dir, final)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return Voice{}, fmt.Errorf("保存参考音频失败: %w", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return Voice{}, err
+	}
+	return Voice{
+		ID:         final,
+		Name:       displayName(name),
+		Path:       path,
+		Size:       info.Size(),
+		DurationMS: wavDurationMS(path),
+		CreatedAt:  info.ModTime(),
+	}, nil
+}
+
+// Import 把本机上的一个音频文件复制进库（桌面壳没有文件选择器时，
+// 用户直接粘路径）。
+func (s *Store) Import(path string) (Voice, error) {
+	// 从资源管理器「复制文件地址」粘过来会带引号，前后还可能有空白
+	path = strings.TrimSpace(strings.Trim(strings.TrimSpace(path), `"`))
+	if path == "" {
+		return Voice{}, fmt.Errorf("%w：请给出参考音频的完整路径", ErrBadInput)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		// 导入时路径是「用户输入」，所以算 400 而不是 404
+		return Voice{}, fmt.Errorf("%w：找不到这个文件 %s", ErrBadInput, path)
+	}
+	if info.IsDir() {
+		return Voice{}, fmt.Errorf("%w：这是个目录，不是音频文件 %s", ErrBadInput, path)
+	}
+	if info.Size() > MaxBytes {
+		return Voice{}, fmt.Errorf("%w：体积超限（上限 %d MiB）", ErrBadInput, MaxBytes>>20)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return Voice{}, fmt.Errorf("读取失败: %w", err)
+	}
+	defer file.Close()
+	voice, err := s.Save(filepath.Base(path), file)
+	if err != nil {
+		return Voice{}, err
+	}
+	voice.Name = displayName(filepath.Base(path))
+	// 用原文件的修改时间更符合直觉（列表按它倒序）
+	_ = os.Chtimes(voice.Path, info.ModTime(), info.ModTime())
+	voice.CreatedAt = info.ModTime()
+	return voice, nil
+}
+
+// Resolve 把 id 换成绝对路径，同时挡掉目录穿越。
+func (s *Store) Resolve(id string) (string, error) {
+	if s == nil || s.Dir == "" {
+		return "", errors.New("没有配置参考音频目录")
+	}
+	name := filepath.Base(strings.TrimSpace(id))
+	if name == "" || name == "." || name == string(filepath.Separator) {
+		return "", fmt.Errorf("%w：id 不合法", ErrBadInput)
+	}
+	if !allowedExts[strings.ToLower(filepath.Ext(name))] {
+		return "", fmt.Errorf("%w：%q 的格式不支持", ErrBadInput, name)
+	}
+	path := filepath.Join(s.Dir, name)
+	if _, err := os.Stat(path); err != nil {
+		return "", fmt.Errorf("%w（可能已被删除）：%s", ErrNotFound, name)
+	}
+	return path, nil
+}
+
+// Delete 删掉一条参考音频。
+func (s *Store) Delete(id string) error {
+	path, err := s.Resolve(id)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("删除失败: %w", err)
+	}
+	return nil
+}
+
+// displayName 去掉扩展名和 `clone-<hash>` 前缀，剩下的当作展示名。
+func displayName(name string) string {
+	base := filepath.Base(name)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	if strings.HasPrefix(stem, "clone-") {
+		return "克隆音色 " + strings.TrimPrefix(stem, "clone-")
+	}
+	return stem
+}
+
+// wavDurationMS 从 RIFF 头里算时长；不是 wav / 解析不了就返回 0。
+func wavDurationMS(path string) uint64 {
+	if !strings.EqualFold(filepath.Ext(path), ".wav") {
+		return 0
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer file.Close()
+
+	var header [12]byte
+	if _, err := io.ReadFull(file, header[:]); err != nil {
+		return 0
+	}
+	if string(header[0:4]) != "RIFF" || string(header[8:12]) != "WAVE" {
+		return 0
+	}
+	var byteRate uint32
+	for {
+		var chunk [8]byte
+		if _, err := io.ReadFull(file, chunk[:]); err != nil {
+			return 0
+		}
+		size := uint32(chunk[4]) | uint32(chunk[5])<<8 | uint32(chunk[6])<<16 | uint32(chunk[7])<<24
+		// RIFF 的 chunk 按偶数字节对齐，奇数长度后面有一个填充字节
+		padded := int64(size)
+		if size%2 == 1 {
+			padded++
+		}
+		switch string(chunk[0:4]) {
+		case "fmt ":
+			body := make([]byte, size)
+			if _, err := io.ReadFull(file, body); err != nil {
+				return 0
+			}
+			if len(body) >= 12 {
+				byteRate = uint32(body[8]) | uint32(body[9])<<8 | uint32(body[10])<<16 | uint32(body[11])<<24
+			}
+			if padded > int64(size) {
+				if _, err := file.Seek(1, io.SeekCurrent); err != nil {
+					return 0
+				}
+			}
+		case "data":
+			if byteRate == 0 {
+				return 0
+			}
+			return uint64(float64(size) / float64(byteRate) * 1000)
+		default:
+			if _, err := file.Seek(padded, io.SeekCurrent); err != nil {
+				return 0
+			}
+		}
+	}
+}

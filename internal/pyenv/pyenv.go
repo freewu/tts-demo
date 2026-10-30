@@ -39,6 +39,13 @@ var moduleProbes = []moduleProbe{
 	{"edge_tts", "edge"},
 	{"onnxruntime", "onnx"},
 	{"TTS", "coqui"},
+	// breeze 组的关键包：qwen-tts（官方推理代码里的音频 tokenizer）
+	{"qwen_tts", "breeze"},
+	// kokoro / chattts / qwen-tts 各自独立的一组（CPU 可跑，谁都能装）。
+	// 同一个模块可以出现多次，只为让「组」能被分别识别（qwen_tts 同时属于 breeze 和 qwen-tts）。
+	{"kokoro", "kokoro"},
+	{"ChatTTS", "chattts"},
+	{"qwen_tts", "qwen-tts"},
 }
 
 // EnvStatus 是 python 虚拟环境的状态。
@@ -184,13 +191,29 @@ func (e *Env) probeModules() ([]string, error) {
 		return nil, fmt.Errorf("venv python 不存在")
 	}
 	names := make([]string, 0, len(moduleProbes))
+	seen := map[string]bool{}
 	for _, probe := range moduleProbes {
+		if seen[probe.module] {
+			continue // 同一模块可能映射到多个 extra 组，探测时只报一次
+		}
+		seen[probe.module] = true
 		names = append(names, fmt.Sprintf("%q", probe.module))
 	}
-	script := "import importlib.util as u, json\n" +
-		"mods=[" + strings.Join(names, ",") + "]\n" +
-		"out=[m for m in mods if u.find_spec(m) is not None]\n" +
-		"print(json.dumps(out))"
+	script := `import importlib.util as u, json
+mods = [` + strings.Join(names, ",") + `]
+out = [m for m in mods if u.find_spec(m) is not None]
+# torchaudio 2.9 起音频解码要靠 torchcodec，没装的话 coqui 连 import 都会炸。
+# 这种情况把 TTS 当成没装，UI 上就能重新点「下载」把 coqui extra（含 torchcodec）补回来。
+if "TTS" in out and u.find_spec("torchcodec") is None:
+    try:
+        from importlib.metadata import version
+        major, minor = (int(x) for x in version("torch").split("+")[0].split(".")[:2])
+        if (major, minor) >= (2, 9):
+            out.remove("TTS")
+    except Exception:
+        pass
+print(json.dumps(out))
+`
 
 	out, err := runOutput(20*time.Second, py, "-c", script)
 	if err != nil {

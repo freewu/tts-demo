@@ -181,7 +181,7 @@ func TestIsInsideOutDir(t *testing.T) {
 func TestDescribeOrderIsStable(t *testing.T) {
 	p := newPaths(t)
 	got := p.Describe()
-	want := []string{"root", "python", "venv", "pythons", "models", "output"}
+	want := []string{"root", "python", "venv", "pythons", "models", "output", "voices"}
 	if len(got) != len(want) {
 		t.Fatalf("Describe 条目数 = %d", len(got))
 	}
