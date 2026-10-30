@@ -32,16 +32,62 @@ var ErrBadInput = errors.New("参考音频不合法")
 // MaxBytes 是单个参考音频的体积上限：克隆只要几秒，给 32 MiB 已经很宽松了。
 const MaxBytes = 32 << 20
 
-// allowedExts 是允许的参考音频格式。
+// allowedExts 是库里允许存在的参考音频格式。
 //
-// wav / flac 所有引擎都能读（soundfile / wave），mp3 / ogg / m4a 靠
-// torchaudio(torchcodec) 或 libsndfile ≥1.1，读不了时引擎会报错说明。
+// 正常的入库路径都会先转成 wav（见 core.importVoiceFile），这里多留几种
+// 是为了兼容老版本直接丢进 voices/ 目录的文件：wav / flac 所有引擎都能读
+// （soundfile / wave），mp3 / ogg / m4a 靠 torchaudio(torchcodec) 或
+// libsndfile ≥1.1，读不了时引擎会报错说明。
 var allowedExts = map[string]bool{
 	".wav":  true,
 	".flac": true,
 	".mp3":  true,
 	".ogg":  true,
 	".m4a":  true,
+}
+
+// convertibleExts 是「能转成 wav」的输入格式。
+//
+// 比 allowedExts 宽：选择器里挑出来的可能是手机录音（m4a / amr）、
+// 网页扒下来的（webm / mp4）或者 Windows 的 wma。真能不能解出来
+// 交给 python 那边的解码器排队（soundfile → wave → ffmpeg），
+// 这里只用来在明显不认识的后缀上早点报错。
+var convertibleExts = map[string]bool{
+	".wav":  true,
+	".wave": true,
+	".flac": true,
+	".mp3":  true,
+	".ogg":  true,
+	".oga":  true,
+	".opus": true,
+	".m4a":  true,
+	".mp4":  true,
+	".aac":  true,
+	".wma":  true,
+	".aiff": true,
+	".aif":  true,
+	".amr":  true,
+	".webm": true,
+	".mkv":  true,
+	".caf":  true,
+	".3gp":  true,
+}
+
+// IsWAV 说这个文件名是不是 wav（已经是 wav 就不用再转一遍）。
+func IsWAV(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return ext == ".wav" || ext == ".wave"
+}
+
+// Convertible 说这个文件名能不能先转成 wav 再入库。
+func Convertible(name string) bool {
+	return convertibleExts[strings.ToLower(filepath.Ext(name))]
+}
+
+// CleanPath 收拾用户给的路径：从资源管理器「复制文件地址」粘过来会带引号，
+// 前后还可能有空白。
+func CleanPath(path string) string {
+	return strings.TrimSpace(strings.Trim(strings.TrimSpace(path), `"`))
 }
 
 // Voice 是一条参考音频。
@@ -161,8 +207,7 @@ func (s *Store) Save(name string, r io.Reader) (Voice, error) {
 // Import 把本机上的一个音频文件复制进库（桌面壳没有文件选择器时，
 // 用户直接粘路径）。
 func (s *Store) Import(path string) (Voice, error) {
-	// 从资源管理器「复制文件地址」粘过来会带引号，前后还可能有空白
-	path = strings.TrimSpace(strings.Trim(strings.TrimSpace(path), `"`))
+	path = CleanPath(path)
 	if path == "" {
 		return Voice{}, fmt.Errorf("%w：请给出参考音频的完整路径", ErrBadInput)
 	}
@@ -190,6 +235,29 @@ func (s *Store) Import(path string) (Voice, error) {
 	// 用原文件的修改时间更符合直觉（列表按它倒序）
 	_ = os.Chtimes(voice.Path, info.ModTime(), info.ModTime())
 	voice.CreatedAt = info.ModTime()
+	return voice, nil
+}
+
+// ImportConverted 把「已经转好的 wav」存进库，展示名沿用原文件名（ref.mp3
+// 转出来的 wav，列表里还叫 ref，不是 clone-<hash>）。
+func (s *Store) ImportConverted(original, wavPath string) (Voice, error) {
+	file, err := os.Open(wavPath)
+	if err != nil {
+		return Voice{}, fmt.Errorf("读取转好的 wav 失败: %w", err)
+	}
+	defer file.Close()
+
+	// 让 Save 按 .wav 判断扩展名，展示名再改回原始文件名（去扩展名）
+	stem := strings.TrimSuffix(filepath.Base(CleanPath(original)), filepath.Ext(original))
+	voice, err := s.Save(stem+".wav", file)
+	if err != nil {
+		return Voice{}, err
+	}
+	voice.Name = displayName(filepath.Base(CleanPath(original)))
+	if info, statErr := os.Stat(CleanPath(original)); statErr == nil {
+		_ = os.Chtimes(voice.Path, info.ModTime(), info.ModTime())
+		voice.CreatedAt = info.ModTime()
+	}
 	return voice, nil
 }
 
@@ -223,6 +291,9 @@ func (s *Store) Delete(id string) error {
 	}
 	return nil
 }
+
+// DisplayNameFor 按文件名算展示名（去掉扩展名和 clone- 前缀）。
+func DisplayNameFor(name string) string { return displayName(name) }
 
 // displayName 去掉扩展名和 `clone-<hash>` 前缀，剩下的当作展示名。
 func displayName(name string) string {

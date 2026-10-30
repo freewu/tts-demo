@@ -452,6 +452,25 @@ func (e *Env) WorkerCommand(spec models.ModelSpec, p *paths.Paths, hfEndpoint st
 	return cmd
 }
 
+// ConvertCommand 构造「把任意音频转成 16bit 单声道 wav」的命令。
+//
+// 用 venv 里的 python 跑 `tts_worker.convert`：解码器（soundfile / wave /
+// ffmpeg）都在那边排队，Go 这边不用为了 mp3 / m4a 拉一堆解码依赖。
+func (e *Env) ConvertCommand(in, out string) *exec.Cmd {
+	cmd := exec.Command(e.VenvPython(),
+		"-m", "tts_worker.convert",
+		"--in", in,
+		"--out", out,
+	)
+	cmd.Dir = e.pythonDir
+	cmd.Env = append(os.Environ(),
+		"PYTHONUNBUFFERED=1",
+		"PYTHONIOENCODING=utf-8",
+		"PYTHONPATH="+e.pythonDir,
+	)
+	return cmd
+}
+
 // RunStreaming 运行命令并把输出逐行推到事件总线。返回是否成功（exit code 0）。
 func RunStreaming(cmd *exec.Cmd, bus *events.EventBus, source string) (bool, error) {
 	stdout, err := cmd.StdoutPipe()

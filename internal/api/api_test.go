@@ -448,6 +448,19 @@ func TestVoiceImportByPath(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("路径不存在应该 400，得到 %d：%s", rec.Code, rec.Body.String())
 	}
+
+	// 认不出的格式：别等到转码那一步才报，400 里要说清支持什么
+	txt := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(txt, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = do(t, s, http.MethodPost, "/api/voices", `{"path":`+strconv.Quote(txt)+`}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("txt 应该 400，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "认不出") {
+		t.Fatalf("拒绝原因里应该说明格式不支持：%s", rec.Body.String())
+	}
 }
 
 func TestSynthesizeRefAudioGating(t *testing.T) {

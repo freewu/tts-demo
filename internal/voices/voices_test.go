@@ -282,3 +282,71 @@ func TestWavDurationMSIgnoresNonWav(t *testing.T) {
 		t.Fatalf("不存在的文件应该返回 0，实际 %d", got)
 	}
 }
+
+func TestCleanPathStripsQuotes(t *testing.T) {
+	cases := map[string]string{
+		`  "D:/ref.wav"  `:   "D:/ref.wav",
+		"D:/ref.wav":         "D:/ref.wav",
+		`"C:\Users\a\b.mp3"`: `C:\Users\a\b.mp3`,
+		"   ":                "",
+	}
+	for in, want := range cases {
+		if got := CleanPath(in); got != want {
+			t.Errorf("CleanPath(%q) = %q，想要 %q", in, got, want)
+		}
+	}
+}
+
+func TestIsWAVAndConvertible(t *testing.T) {
+	if !IsWAV("ref.WAV") || !IsWAV("a.wave") {
+		t.Fatal("wav / wave（大小写都算）应该是 wav")
+	}
+	if IsWAV("a.mp3") {
+		t.Fatal("mp3 不是 wav")
+	}
+	for _, name := range []string{"a.mp3", "a.M4A", "a.flac", "a.ogg", "a.wma", "a.amr"} {
+		if !Convertible(name) {
+			t.Errorf("%q 应该能先转成 wav", name)
+		}
+	}
+	for _, name := range []string{"a.txt", "a.pdf", "a.exe", ""} {
+		if Convertible(name) {
+			t.Errorf("%q 不该被当成音频", name)
+		}
+	}
+}
+
+func TestImportConvertedKeepsOriginalName(t *testing.T) {
+	store := newStore(t)
+	dir := t.TempDir()
+	wav := filepath.Join(dir, "voice-convert-9876.wav")
+	if err := os.WriteFile(wav, makeWAV(t, 1.5), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(dir, "采访片段.mp3")
+
+	voice, err := store.ImportConverted(original, wav)
+	if err != nil {
+		t.Fatalf("ImportConverted: %v", err)
+	}
+	if voice.Name != "采访片段" {
+		t.Fatalf("展示名要沿用原文件名，实际 %q", voice.Name)
+	}
+	if filepath.Ext(voice.ID) != ".wav" {
+		t.Fatalf("入库的必须是 wav，实际 %q", voice.ID)
+	}
+	if voice.DurationMS < 1400 || voice.DurationMS > 1600 {
+		t.Fatalf("时长应该从 wav 头算出来（约 1.5s），实际 %d", voice.DurationMS)
+	}
+	list, err := store.List()
+	if err != nil || len(list) != 1 || list[0].ID != voice.ID {
+		t.Fatalf("列表里应该有这一条，实际 %v, %v", list, err)
+	}
+}
+
+func TestImportConvertedRejectsMissingWav(t *testing.T) {
+	store := newStore(t)
+	if _, err := store.ImportConverted("ref.mp3", filepath.Join(t.TempDir(), "nope.wav")); err == nil {
+		t.Fatal("转好的 wav 不存在时应该报错")
+	}
+}

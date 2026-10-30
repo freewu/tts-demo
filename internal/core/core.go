@@ -1287,29 +1287,49 @@ func (c *Core) ListVoices() ([]voices.Voice, error) {
 }
 
 // SaveVoice 存一条上传的参考音频。
+//
+// 先落临时文件再走统一入库流程：非 wav（网页端选个 mp3 / m4a 很常见）
+// 也要先转成 wav，跟桌面壳挑文件是同一条路。
 func (c *Core) SaveVoice(name string, r io.Reader) (voices.Voice, error) {
 	if c.Voices == nil {
 		return voices.Voice{}, errors.New("参考音频目录没初始化")
 	}
-	voice, err := c.Voices.Save(name, r)
-	if err != nil {
-		return voices.Voice{}, err
+	ext := strings.ToLower(filepath.Ext(name))
+	if !voices.Convertible(name) {
+		return voices.Voice{}, fmt.Errorf("%w：不支持的格式 %q，请用 wav / mp3 / flac / ogg / m4a", voices.ErrBadInput, ext)
 	}
-	c.Events.Info("voices", "已保存参考音频："+voice.ID)
-	return voice, nil
+	dir := ""
+	if c.Paths != nil {
+		dir = c.Paths.Root
+	}
+	tmp, err := os.CreateTemp(dir, "upload-*"+ext)
+	if err != nil {
+		return voices.Voice{}, fmt.Errorf("写入失败: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	// 卡住体积上限：多读一个字节就知道超没超
+	written, err := io.Copy(tmp, io.LimitReader(r, voices.MaxBytes+1))
+	tmp.Close()
+	if err != nil {
+		return voices.Voice{}, fmt.Errorf("读取上传内容失败: %w", err)
+	}
+	if written == 0 {
+		return voices.Voice{}, fmt.Errorf("%w：上传的文件是空的", voices.ErrBadInput)
+	}
+	if written > voices.MaxBytes {
+		return voices.Voice{}, fmt.Errorf("%w：体积超限（上限 %d MiB）", voices.ErrBadInput, voices.MaxBytes>>20)
+	}
+	return c.importVoiceFile(tmpPath, name)
 }
 
-// ImportVoice 把本机上已有的音频复制进库。
+// ImportVoice 把本机上已有的音频复制进库（不是 wav 的先转成 wav）。
 func (c *Core) ImportVoice(path string) (voices.Voice, error) {
 	if c.Voices == nil {
 		return voices.Voice{}, errors.New("参考音频目录没初始化")
 	}
-	voice, err := c.Voices.Import(path)
-	if err != nil {
-		return voices.Voice{}, err
-	}
-	c.Events.Info("voices", "已导入参考音频："+voice.ID)
-	return voice, nil
+	return c.importVoiceFile(path, "")
 }
 
 // DeleteVoice 删掉一条参考音频。
