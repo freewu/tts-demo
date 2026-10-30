@@ -201,6 +201,12 @@ type Core struct {
 	// Voices 是克隆音色的参考音频库（<root>/voices）。
 	Voices *voices.Store
 
+	// envMu 保护 envs / activeGroup / groupLocks；envs 是各专用环境的句柄。
+	envMu       sync.Mutex
+	envs        map[string]*pyenv.Env
+	activeGroup string
+	groupLocks  map[string]*sync.Mutex
+
 	mu        sync.Mutex
 	jobs      *jobStore
 	workers   map[string]*worker.Worker
@@ -274,18 +280,26 @@ func InitWith(root *string) (*Core, error) {
 	}
 
 	c := &Core{
-		Paths:     p,
-		Catalog:   catalog,
-		Env:       env,
-		Pythons:   python,
-		Events:    bus,
-		Hub:       hub.New(os.Getenv("HF_ENDPOINT")),
-		Voices:    voices.New(p.VoicesDir()),
-		jobs:      newJobStore(),
-		workers:   map[string]*worker.Worker{},
-		runtime:   map[string]*ModelRuntime{},
-		hubCache:  map[string]*hub.RepoInfo{},
-		preparing: map[string]bool{},
+		Paths:      p,
+		Catalog:    catalog,
+		Env:        env,
+		envs:       map[string]*pyenv.Env{},
+		groupLocks: map[string]*sync.Mutex{},
+		Pythons:    python,
+		Events:     bus,
+		Hub:        hub.New(os.Getenv("HF_ENDPOINT")),
+		Voices:     voices.New(p.VoicesDir()),
+		jobs:       newJobStore(),
+		workers:    map[string]*worker.Worker{},
+		runtime:    map[string]*ModelRuntime{},
+		hubCache:   map[string]*hub.RepoInfo{},
+		preparing:  map[string]bool{},
+	}
+
+	// 上次退出时激活的是哪个环境组：读回来，免得重启后模型全变「不可用」
+	c.activeGroup = c.loadActiveGroup()
+	if c.activeGroup != "" {
+		bus.Info("env", "激活的环境组："+c.groupLabel(c.activeGroup)+"（venv: "+p.VenvDirFor(c.activeGroup)+"）")
 	}
 
 	// 订阅事件总线：把 worker 上报的进度写进 runtime，并把结束态清干净
@@ -437,7 +451,7 @@ func (c *Core) PythonSelect(base *string) error {
 	if err := c.Pythons.Select(path); err != nil {
 		return err
 	}
-	c.Env.SetBase(path)
+	c.setBaseAll(path)
 	if path != nil {
 		c.Events.Info("python", "已切换基础解释器为 "+*path)
 	} else {
@@ -454,19 +468,31 @@ func (c *Core) PythonRecreate(extras []string) error {
 	c.installMu.Lock()
 	defer c.installMu.Unlock()
 	c.DeactivateAll()
-	if err := c.Env.RecreateVenv(c.Events); err != nil {
+	group := c.ActiveEnvGroup()
+	if err := c.envFor(group).RecreateVenv(c.Events); err != nil {
 		return err
 	}
-	return c.Env.Install(c.Events, extras)
+	var sources []string
+	for _, spec := range c.Catalog.All() {
+		if strings.TrimSpace(spec.Venv) != group {
+			continue
+		}
+		if dir := c.sourceDir(spec); dir != "" {
+			if _, err := os.Stat(filepath.Join(dir, "pyproject.toml")); err == nil {
+				sources = append(sources, dir)
+			}
+		}
+	}
+	return c.envFor(group).Install(c.Events, extras, sources...)
 }
 
-// EnvStatus 汇总 python 环境状态。
+// EnvStatus 汇总**当前激活环境**的状态。
 func (c *Core) EnvStatus() pyenv.EnvStatus {
 	tool := "venv"
 	if pyenv.DetectUv() != nil {
 		tool = "uv"
 	}
-	return c.Env.Status(tool)
+	return c.groupStatus(c.ActiveEnvGroup(), tool)
 }
 
 // ------------------------------------------------------------ 权重下载状态
@@ -726,7 +752,24 @@ func (c *Core) HubInfo(repo string, refresh bool) *hub.RepoInfo {
 
 // Models 返回模型列表。
 func (c *Core) Models(refreshHub bool) []ModelInfo {
-	status := c.EnvStatus()
+	// 每组的环境状态各算一次：激活的那组精细探测，其余用粗状态（别为没激活的
+	// 环境起 python 进程）。模型多的时候这是列表里唯一有点慢的地方。
+	tool := "venv"
+	if pyenv.DetectUv() != nil {
+		tool = "uv"
+	}
+	statuses := map[string]pyenv.EnvStatus{}
+	statusOf := func(group string) pyenv.EnvStatus {
+		if got, ok := statuses[group]; ok {
+			return got
+		}
+		got := c.groupStatus(group, tool)
+		statuses[group] = got
+		return got
+	}
+	// GPU 探测跟模型无关，整份列表只探一次（它内部有自己的缓存，但每次也要
+	// 几十毫秒，9 个模型乘起来就是列表刷新的主要开销）
+	accel := c.GPU(false)
 	out := make([]ModelInfo, 0, len(c.Catalog.All()))
 	for _, spec := range c.Catalog.All() {
 		if spec.Hidden {
@@ -756,11 +799,13 @@ func (c *Core) Models(refreshHub bool) []ModelInfo {
 			hubTotal = info.TotalBytes
 		}
 		weights := c.WeightsStatus(spec, runtime.Downloading(), hubTotal)
-		blocked, why := blockedByGPU(spec, c.GPU(false))
+		blocked, why := blockedByGPU(spec, accel)
 		if !blocked {
 			// engine = "external" 的模型（Fish / IndexTTS）本应用根本不跑，
 			// 列表里就把按钮禁掉，别让用户以为点「下载」有用
 			if err := blockedByEngine(spec); err != nil {
+				blocked, why = true, err.Error()
+			} else if err := c.blockedByVenv(spec); err != nil {
 				blocked, why = true, err.Error()
 			}
 		}
@@ -768,7 +813,7 @@ func (c *Core) Models(refreshHub bool) []ModelInfo {
 			ModelSpec:     spec,
 			Runtime:       runtime,
 			Active:        c.IsActive(spec.ID),
-			Installed:     c.extrasReady(status, spec) && weights.Ready(),
+			Installed:     c.extrasReady(statusOf(spec.Venv), spec) && weights.Ready(),
 			WeightsCached: weights.Ready(),
 			Weights:       weights,
 			Hub:           info,
@@ -795,6 +840,10 @@ func (c *Core) GPU(refresh bool) gpu.Info {
 // 也别让用户先下 10 GB 权重、装几个 GB 依赖，最后在 load 阶段炸。
 func (c *Core) checkUsable(spec models.ModelSpec) error {
 	if err := blockedByEngine(spec); err != nil {
+		return err
+	}
+	// 专用环境和别的模型互斥：激活 IndexTTS 2 时共享环境里的模型一律不能用
+	if err := c.blockedByVenv(spec); err != nil {
 		return err
 	}
 	if blocked, why := blockedByGPU(spec, c.GPU(false)); blocked {
@@ -851,12 +900,32 @@ func (c *Core) Model(id string) (ModelInfo, error) {
 
 // SetupEnv 安装 python 依赖（modelID 为空时安装所有模型的 extras）。
 func (c *Core) SetupEnv(modelID *string) error {
-	// 同一个 venv 不能并发 pip，只能排队；排队时给条日志，否则用户会以为卡住了
-	if !c.installMu.TryLock() {
-		c.Events.Env("waiting", "另一个安装任务正在跑（同一个 venv 不能并发安装），排队等待…")
-		c.installMu.Lock()
+	group := ""
+	var sources []string
+	if modelID != nil {
+		spec, err := c.Spec(*modelID)
+		if err != nil {
+			return err
+		}
+		if err := c.blockedByVenv(spec); err != nil {
+			return err
+		}
+		group = spec.Venv
+		// 官方仓库源码要一起装进这组的 venv（IndexTTS 2 的依赖是它自己声明的）
+		if dir := c.sourceDir(spec); dir != "" {
+			if _, err := os.Stat(filepath.Join(dir, "pyproject.toml")); err == nil {
+				sources = append(sources, dir)
+			}
+		}
 	}
-	defer c.installMu.Unlock()
+
+	// 同一个 venv 不能并发 pip，只能排队；排队时给条日志，否则用户会以为卡住了
+	lock := c.groupLock(group)
+	if !lock.TryLock() {
+		c.Events.Env("waiting", "另一个安装任务正在跑（同一个 venv 不能并发安装），排队等待…")
+		lock.Lock()
+	}
+	defer lock.Unlock()
 
 	var extras []string
 	if modelID != nil {
@@ -875,8 +944,12 @@ func (c *Core) SetupEnv(modelID *string) error {
 		}
 	}
 
-	c.Events.Env("installing", fmt.Sprintf("准备 python 环境（extras: %v）", extras))
-	err := c.Env.Install(c.Events, extras)
+	if len(sources) > 0 {
+		c.Events.Env("installing", fmt.Sprintf("准备 python 环境（extras: %v；官方源码: %s）", extras, strings.Join(sources, ", ")))
+	} else {
+		c.Events.Env("installing", fmt.Sprintf("准备 python 环境（extras: %v）", extras))
+	}
+	err := c.envFor(group).Install(c.Events, extras, sources...)
 	if err == nil {
 		c.Events.Env("ready", "python 环境准备完成")
 	} else {
@@ -913,6 +986,13 @@ func (c *Core) Prepare(id string) error {
 	started := "开始准备"
 	c.setState(id, "preparing", &started)
 
+	// 要跑官方仓库代码的模型（IndexTTS 2）：先把源码取到本地，pip 才有东西可装
+	if err := c.ensureSource(spec); err != nil {
+		message := "源码准备失败: " + err.Error()
+		c.setState(id, "error", &message)
+		return fmt.Errorf("%s", message)
+	}
+
 	if err := c.SetupEnv(&id); err != nil {
 		message := "依赖安装失败: " + err.Error()
 		c.setState(id, "error", &message)
@@ -947,7 +1027,7 @@ func (c *Core) Prepare(id string) error {
 	downloading := "下载权重"
 	c.setState(id, "preparing", &downloading)
 	endpoint := c.Hub.Endpoint()
-	w, err := worker.Spawn(spec, c.Env, c.Paths, c.Events, endpoint)
+	w, err := worker.Spawn(spec, c.envFor(spec.Venv), c.Paths, c.Events, endpoint)
 	if err != nil {
 		message := "启动 worker 失败: " + err.Error()
 		c.setState(id, "error", &message)
@@ -1030,7 +1110,7 @@ func (c *Core) Activate(id string) (ModelRuntime, error) {
 
 	loading := "加载模型"
 	c.setState(id, "preparing", &loading)
-	w, err := worker.Spawn(spec, c.Env, c.Paths, c.Events, c.Hub.Endpoint())
+	w, err := worker.Spawn(spec, c.envFor(spec.Venv), c.Paths, c.Events, c.Hub.Endpoint())
 	if err != nil {
 		message := "启动 worker 失败: " + err.Error()
 		c.setState(id, "error", &message)

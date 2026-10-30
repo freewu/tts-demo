@@ -55,6 +55,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/voices/{id}", s.deleteVoice)
 	mux.HandleFunc("GET /api/env", s.envStatus)
 	mux.HandleFunc("POST /api/env/setup", s.envSetup)
+	mux.HandleFunc("POST /api/env/activate", s.envActivate)
 	mux.HandleFunc("GET /api/python", s.pythonReport)
 	mux.HandleFunc("GET /api/python/versions", s.pythonVersions)
 	mux.HandleFunc("POST /api/python/install", s.pythonInstall)
@@ -148,7 +149,7 @@ func fromError(err error) *apiError {
 	if errors.Is(err, voices.ErrNotFound) {
 		return &apiError{http.StatusNotFound, err.Error()}
 	}
-	if errors.Is(err, voices.ErrBadInput) || errors.Is(err, core.ErrInvalidInput) {
+	if errors.Is(err, voices.ErrBadInput) || errors.Is(err, core.ErrInvalidInput) || errors.Is(err, core.ErrNoGroup) {
 		return &apiError{http.StatusBadRequest, err.Error()}
 	}
 	return internal(err.Error())
@@ -421,10 +422,11 @@ func (s *Server) envStatus(w http.ResponseWriter, r *http.Request) {
 		describe[pair[0]] = pair[1]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"env":   s.Core.EnvStatus(),
-		"paths": describe,
-		"uv":    pyenv.DetectUv(),
-		"gpu":   s.Core.GPU(queryBool(r, "refresh")),
+		"env":    s.Core.EnvStatus(),
+		"groups": s.Core.EnvGroups(),
+		"paths":  describe,
+		"uv":     pyenv.DetectUv(),
+		"gpu":    s.Core.GPU(queryBool(r, "refresh")),
 	})
 }
 
@@ -452,11 +454,39 @@ func (s *Server) envSetup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": "installing"})
 }
 
+// envActivate 切换激活的环境组（`{"venv": "indextts2"}`，空串 = 共享环境）。
+func (s *Server) envActivate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Venv *string `json:"venv"`
+	}
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, badRequest("请求体不是合法 JSON: "+err.Error()))
+		return
+	}
+	group := ""
+	if req.Venv != nil {
+		group = *req.Venv
+	}
+	if err := s.Core.SetActiveEnvGroup(group); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"env":    s.Core.EnvStatus(),
+		"groups": s.Core.EnvGroups(),
+	})
+}
+
 // ---------------------------------------------------------------- python 管理
 
 func (s *Server) pythonReport(w http.ResponseWriter, r *http.Request) {
 	report := s.Core.PythonReport(queryBool(r, "refresh"))
-	writeJSON(w, http.StatusOK, map[string]any{"report": report, "env": s.Core.EnvStatus()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"report": report,
+		"env":    s.Core.EnvStatus(),
+		"groups": s.Core.EnvGroups(),
+	})
 }
 
 func (s *Server) pythonVersions(w http.ResponseWriter, _ *http.Request) {

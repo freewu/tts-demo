@@ -475,3 +475,94 @@ func TestSynthesizeRefAudioGating(t *testing.T) {
 		t.Fatalf("拒绝原因里应该提示能克隆的模型：%s", rec.Body.String())
 	}
 }
+
+// /api/env/activate 是「换环境」的唯一入口：切过去之后模型列表要跟着变。
+func TestEnvActivateSwitchesGroup(t *testing.T) {
+	s := newServer(t)
+
+	rec := do(t, s, http.MethodGet, "/api/env", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/env = %d: %s", rec.Code, rec.Body.String())
+	}
+	body := decode(t, rec)
+	groups, _ := body["groups"].([]any)
+	if len(groups) < 2 {
+		t.Fatalf("应该列出共享环境 + IndexTTS 2 专用环境：%v", body["groups"])
+	}
+
+	// 切到 IndexTTS 2 的专用环境
+	rec = do(t, s, http.MethodPost, "/api/env/activate", `{"venv":"indextts2"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("激活失败 = %d: %s", rec.Code, rec.Body.String())
+	}
+	env, _ := decode(t, rec)["env"].(map[string]any)
+	if env == nil {
+		t.Fatal("响应里应该带 env")
+	}
+	if got := s.Core.ActiveEnvGroup(); got != "indextts2" {
+		t.Fatalf("ActiveEnvGroup = %q", got)
+	}
+
+	// 共享环境的模型现在不可用，IndexTTS 2 自己可用
+	var breeze, index map[string]any
+	for _, item := range s.Core.Models(false) {
+		switch item.ID {
+		case "breeze-tts-2":
+			breeze = map[string]any{"usable": item.Usable, "why": item.BlockedReason}
+		case "indextts-2":
+			index = map[string]any{"usable": item.Usable, "why": item.BlockedReason}
+		}
+	}
+	if breeze == nil || index == nil {
+		t.Fatalf("清单里应该有 breeze-tts-2 和 indextts-2：%v", breeze)
+	}
+	if breeze["usable"] == true {
+		t.Fatalf("激活 IndexTTS 2 后 breeze 应该不可用：%v", breeze)
+	}
+	if !strings.Contains(breeze["why"].(string), "专用环境") {
+		t.Fatalf("原因要说明环境冲突：%v", breeze["why"])
+	}
+	if index["usable"] != true {
+		t.Fatalf("IndexTTS 2 自己不该被自己的环境拦住：%v", index)
+	}
+
+	// 切回共享环境
+	if rec := do(t, s, http.MethodPost, "/api/env/activate", `{"venv":""}`); rec.Code != http.StatusOK {
+		t.Fatalf("切回共享环境失败 = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := s.Core.ActiveEnvGroup(); got != "" {
+		t.Fatalf("切回后 ActiveEnvGroup = %q", got)
+	}
+}
+
+func TestEnvActivateRejectsUnknownGroup(t *testing.T) {
+	s := newServer(t)
+	rec := do(t, s, http.MethodPost, "/api/env/activate", `{"venv":"ghost"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("未知组应该 400，got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "ghost") {
+		t.Fatalf("错误里要带上组名：%s", rec.Body.String())
+	}
+
+	rec = do(t, s, http.MethodPost, "/api/env/activate", `not json`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("坏 JSON 应该 400，got %d", rec.Code)
+	}
+}
+
+// /api/python 也要带上 groups：桌面「Python 环境」页用它画切换器。
+func TestPythonReportCarriesGroups(t *testing.T) {
+	s := newServer(t)
+	body := decode(t, do(t, s, http.MethodGet, "/api/python", ""))
+	if _, ok := body["groups"].([]any); !ok {
+		t.Fatalf("/api/python 应该返回 groups：%v", body)
+	}
+	env, _ := body["env"].(map[string]any)
+	if env == nil {
+		t.Fatal("/api/python 应该返回 env")
+	}
+	if _, ok := env["venv_python"]; !ok && env["message"] == "" {
+		t.Fatalf("env 结构不对：%v", env)
+	}
+}
