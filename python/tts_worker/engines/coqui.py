@@ -42,6 +42,20 @@ CKPT_NAMES = ("model.pth", "best_model.pth", "checkpoint.pth")
 CFG_NAMES = ("config.json", "config.yaml")
 SPEAKER_NAMES = ("speakers_xtts.pth", "speakers.pth")
 
+# 官方 `coqui/XTTS-v2` 发布版加载时真正会用到的文件（对应 coqui 的
+# `Xtts.load_checkpoint`）：权重 `model.pth`、trainer 配置 `config.json`、
+# BPE 词表 `vocab.json` 缺一个就加载不了；`speakers_xtts.pth` 是 58 个内置
+# 说话人，缺了也能起模型但音色全丢，所以一起当“没下完”拦下来。
+XTTS_FILES = ("model.pth", "config.json", "vocab.json", "speakers_xtts.pth")
+
+# Git LFS 指针文件的开头。真权重是实文件；如果镜像（或手工 git clone 没装 LFS）
+# 只回了个指针，文件看着“在”，`torch.load` 只会报 `invalid load key 'v'`。
+LFS_PREFIX = b"version https://git-lfs"
+
+# 这些后缀在 coqui 仓库里可能是 LFS 对象，按内容查一遍才安全。
+# （注意不能按大小猜：`mel_stats.pth` 本来就只有 1067 字节。）
+BINARY_SUFFIXES = (".pth", ".pt", ".bin", ".safetensors")
+
 
 class CoquiEngine(Engine):
     name = "coqui"
@@ -72,12 +86,10 @@ class CoquiEngine(Engine):
 
         path = hub_utils.snapshot(self.cfg.repo, self.cfg.cache_dir, self.cfg.option)
         protocol.log(f"coqui 权重目录：{path}")
-        missing = [n for n in (*CKPT_NAMES, *CFG_NAMES) if not _has(path, n)]
-        if missing:
-            raise EngineError(
-                f"{self.cfg.repo} 里没找到 coqui 需要的关键文件（缺 {', '.join(missing)}），"
-                "该仓库可能不是 coqui 格式。"
-            )
+        problems = layout_problems(path, self.cfg.model_id, self._model_name())
+        if problems:
+            raise _layout_error(self.cfg.repo, path, problems)
+        protocol.progress("download", 100.0, "权重已就绪")
         return {"local_path": path, "files": len(os.listdir(path)), "structure": "coqui"}
 
     # ------------------------------------------------------------------
@@ -85,22 +97,29 @@ class CoquiEngine(Engine):
     # ------------------------------------------------------------------
     def _new(self):
         """构造 coqui 的 TTS 实例。"""
+        gpu = bool(self.cfg.option.get("gpu", False))
+        name = self._model_name()
+        use_path = bool(self.cfg.repo) and not self.cfg.option.get("model_name")
+
+        if use_path:
+            self.local_path = self.local_path or hub_utils.snapshot(
+                self.cfg.repo, self.cfg.cache_dir, self.cfg.option
+            )
+            # 先按官方发布格式点验：文件不齐 / 是 LFS 指针时给出人话，
+            # 而不是让 torch.load 报 `invalid load key 'v'`。也顺便不用白 import TTS。
+            problems = layout_problems(self.local_path, self.cfg.model_id, name)
+            if problems:
+                raise _layout_error(self.cfg.repo, self.local_path, problems)
+
         try:
             from TTS.api import TTS  # type: ignore
         except Exception as exc:
             raise EngineError(_import_error(exc))
-        gpu = bool(self.cfg.option.get("gpu", False))
-        name = self._model_name()
 
-        if self.cfg.repo and not self.cfg.option.get("model_name"):
-            self.local_path = self.local_path or hub_utils.snapshot(
-                self.cfg.repo, self.cfg.cache_dir, self.cfg.option
-            )
+        if use_path:
             ckpt = _first(self.local_path, CKPT_NAMES)
             conf = _first(self.local_path, CFG_NAMES)
             speakers = _first(self.local_path, SPEAKER_NAMES)
-            if not ckpt or not conf:
-                raise EngineError(f"{self.local_path} 里缺 model.pth / config.json")
             protocol.log(f"按路径加载 coqui 模型：{ckpt}")
             return TTS(
                 model_name=None,
@@ -299,6 +318,61 @@ def _import_error(exc: Exception) -> str:
 
 def _has(root: str, name: str) -> bool:
     return os.path.isfile(os.path.join(root, name))
+
+
+def _is_xtts(*texts: Any) -> bool:
+    return any("xtts" in str(text or "").lower() for text in texts)
+
+
+def is_lfs_pointer(path: str) -> bool:
+    """按内容判断是不是 Git LFS 指针（不按大小，mel_stats.pth 本来就很短）。"""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(len(LFS_PREFIX)) == LFS_PREFIX
+    except OSError:
+        return False
+
+
+def layout_problems(root: str, model_id: str = "", model_name: str = "") -> List[str]:
+    """按官方 HF 发布格式检查权重目录，返回人话版问题清单（空 = 没问题）。
+
+    XTTS-v2 在 Hub 上是 Git LFS 仓库：镜像偶尔只回指针文件，或者有人手工
+    `git clone` 忘了 `git lfs pull`。这时文件都在、名字也对，`torch.load`
+    只会抛 `UnpicklingError: invalid load key 'v'` —— 在进 torch 之前查出来。
+    """
+    if not root or not os.path.isdir(root):
+        return [f"权重目录不存在：{root}"]
+
+    problems: List[str] = []
+    if _is_xtts(model_id, model_name):
+        missing = [name for name in XTTS_FILES if not _has(root, name)]
+        if missing:
+            problems.append(
+                f"缺 {', '.join(missing)}（XTTS-v2 官方发布版这四个文件都要有）"
+            )
+    else:
+        if not _first(root, CKPT_NAMES):
+            problems.append(f"缺权重文件（{' / '.join(CKPT_NAMES)}）")
+        if not _first(root, CFG_NAMES):
+            problems.append(f"缺配置文件（{' / '.join(CFG_NAMES)}）")
+
+    for name in sorted(os.listdir(root)):
+        if not name.lower().endswith(BINARY_SUFFIXES):
+            continue
+        path = os.path.join(root, name)
+        if os.path.isfile(path) and is_lfs_pointer(path):
+            problems.append(
+                f"{name} 只是 Git LFS 指针（{os.path.getsize(path)} 字节），权重没真正下下来"
+            )
+    return problems
+
+
+def _layout_error(repo: str, root: str, problems: List[str]) -> EngineError:
+    lines = "\n".join(f"- {item}" for item in problems)
+    return EngineError(
+        f"{repo} 的权重不完整（{root}）：\n{lines}\n"
+        "到模型页点「继续下载/重试」补下缺的文件；Git LFS 指针说明镜像只回了指针，重下即可。"
+    )
 
 
 def _first(root: str, names) -> Optional[str]:

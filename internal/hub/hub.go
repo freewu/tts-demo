@@ -56,6 +56,10 @@ func Failure(repo, endpoint, reason string) *RepoInfo {
 }
 
 // StructureHint 粗略判断仓库结构，给 UI 一个“像什么模型”的提示。
+//
+// 注意顺序：`coqui/XTTS-v2` 这种官方发布版里也有 `config.json`（Coqui 自己的
+// trainer 配置），光看 `config.json` 会误判成 transformers 权重。所以先认 Hub
+// 给的 `library_name`，再从文件组合上认 Coqui（model.pth + 说话人表 / dvae）。
 func (r *RepoInfo) StructureHint() string {
 	has := func(pattern string) bool {
 		for _, file := range r.Files {
@@ -65,11 +69,19 @@ func (r *RepoInfo) StructureHint() string {
 		}
 		return false
 	}
+
+	switch strings.ToLower(derefString(r.LibraryName)) {
+	case "coqui":
+		return "Coqui TTS 权重（model.pth）"
+	}
+
 	switch {
 	case has(".gguf"):
 		return "GGUF 权重"
 	case has(".onnx"):
 		return "ONNX 权重"
+	case coquiLayout(has):
+		return "Coqui TTS 权重（model.pth）"
 	case has("modeling_") || has("config.json"):
 		return "transformers 权重"
 	case has(".safetensors") || has(".bin"):
@@ -77,6 +89,26 @@ func (r *RepoInfo) StructureHint() string {
 	default:
 		return "未知结构"
 	}
+}
+
+// coquiLayout 认 Coqui 官方发布版的标志文件：权重是 `model.pth`，说话人表叫
+// `speakers_xtts.pth` / `speakers.pth`，还有 XTTS 的 `dvae.pth`、`mel_stats.pth`。
+// XTTS-v2 的权重不走 safetensors，带 safetensors 的仓库基本不是它。
+func coquiLayout(has func(string) bool) bool {
+	if has(".safetensors") {
+		return false
+	}
+	if has("speakers_xtts") || has("speakers.pth") || has("dvae.pth") || has("mel_stats.pth") {
+		return true
+	}
+	return has("model.pth") && has("config.json")
+}
+
+func derefString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 // ResolveCandidates 给出端点候选：显式的 `HF_ENDPOINT` 优先，否则「官方站 → 镜像」。

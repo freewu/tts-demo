@@ -380,6 +380,14 @@ IndexTTS 2 这条链路完全在应用内：
 
 - `xtts-v2` 有 HF 仓库（`coqui/XTTS-v2`），下载走本项目的快照逻辑（可续传、可上报进度），
   下完再用 `TTS(model_path=..., config_path=..., speakers_file_path=...)` 加载。
+  **官方发布格式**（`library_name = coqui`，18 个文件，~2.0 GB）里真正缺一不可的是
+  `model.pth`（1.87 GB 权重）、`config.json`（Coqui 自己的 trainer 配置，不是 transformers 的那种）、
+  `vocab.json`（BPE 词表）、`speakers_xtts.pth`（58 个内置说话人）；`dvae.pth` / `mel_stats.pth` /
+  `samples/` 是历史遗留和示例音频，缺了也能跑。所以：
+  * 结构提示认 `library_name=coqui` 和这套文件组合，不会被 `config.json` 误判成 transformers；
+  * 下载完 / 加载前会按上面四个文件逐个点验，并按**内容**查 Git LFS 指针
+    （不能按大小猜：`mel_stats.pth` 本来只有 1067 字节），有问题直接说「缺哪个」和「点继续下载」，
+    不会让用户去看 `torch.load` 的 `UnpicklingError: invalid load key 'v'`。
 - `your-tts` **没有 HF 仓库**，`repo` 留空：权重由 `coqui-tts` 自己从官方 GitHub release 下载
   （`tts_models--multilingual--multi-dataset--your_tts.zip`，约 1.5 GiB，首次加载会等一会儿）。
   它的许可证是 **CC BY-NC-ND 4.0（不能商用）**，`tags` 里标了 `non-commercial`。

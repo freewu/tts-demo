@@ -84,24 +84,42 @@ func TestParseGatedFalseIsNotGated(t *testing.T) {
 
 func TestStructureHint(t *testing.T) {
 	cases := []struct {
-		files []string
-		want  string
+		files   []string
+		library string
+		want    string
 	}{
-		{[]string{"model.gguf"}, "GGUF 权重"},
-		{[]string{"encoder.onnx"}, "ONNX 权重"},
-		{[]string{"config.json", "modeling_x.py"}, "transformers 权重"},
-		{[]string{"model.safetensors"}, "PyTorch 权重"},
-		{[]string{"pytorch_model.bin"}, "PyTorch 权重"},
-		{[]string{"README.md"}, "未知结构"},
-		{nil, "未知结构"},
+		{files: []string{"model.gguf"}, want: "GGUF 权重"},
+		{files: []string{"encoder.onnx"}, want: "ONNX 权重"},
+		{files: []string{"config.json", "modeling_x.py"}, want: "transformers 权重"},
+		{files: []string{"model.safetensors"}, want: "PyTorch 权重"},
+		{files: []string{"pytorch_model.bin"}, want: "PyTorch 权重"},
+		{files: []string{"README.md"}, want: "未知结构"},
+		{files: nil, want: "未知结构"},
+		// coqui/XTTS-v2 官方发布版：也有 config.json，但不是 transformers 权重
+		{
+			files: []string{"config.json", "model.pth", "vocab.json", "speakers_xtts.pth", "dvae.pth", "mel_stats.pth"},
+			want:  "Coqui TTS 权重（model.pth）",
+		},
+		// HuggingFace API 直接说 library_name=coqui 时不用猜
+		{
+			files:   []string{"config.json", "model.pth"},
+			library: "coqui",
+			want:    "Coqui TTS 权重（model.pth）",
+		},
+		// 带 safetensors 的仓库基本不是 coqui，别抢 transformers 的判断
+		{files: []string{"config.json", "model.pth", "model.safetensors"}, want: "transformers 权重"},
 	}
 	for _, tc := range cases {
 		info := &RepoInfo{}
+		if tc.library != "" {
+			lib := tc.library
+			info.LibraryName = &lib
+		}
 		for _, name := range tc.files {
 			info.Files = append(info.Files, RepoFile{Name: name})
 		}
 		if got := info.StructureHint(); got != tc.want {
-			t.Errorf("StructureHint(%v) = %q, want %q", tc.files, got, tc.want)
+			t.Errorf("StructureHint(%v, library=%q) = %q, want %q", tc.files, tc.library, got, tc.want)
 		}
 	}
 }
