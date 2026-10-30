@@ -27,6 +27,7 @@ class MockEngine(Engine):
         voice: Optional[str],
         speed: float,
         out_path: str,
+        extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         sr = self.cfg.sample_rate or 22050
         voice = (voice or "sine").lower()

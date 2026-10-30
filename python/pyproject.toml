@@ -19,11 +19,55 @@ hf = [
     "numpy>=1.24",
     "scipy>=1.11",
 ]
+# Breeze TTS 2 引擎（官方 github.com/breezeblue-ai/breeze-tts 的代码 + 官方 pin 的依赖）。
+#
+# 官方 requirements.txt 钉死 torch==2.9.1 / torchaudio==2.9.1 / transformers==4.57.3 /
+# qwen-tts==0.1.1（qwen-tts 自己也硬钉 transformers==4.57.3）。这里照抄下限：
+# 和 `hf` 组共存没问题（4.40 <= 4.57.3），但装了 `coqui` 的 torchcodec 也在 2.9 线上，
+# 别把它降下去。另外注意它只支持 CUDA，纯 CPU 能启动但没实用性。
+breeze = [
+    "torch==2.9.1",
+    "torchaudio==2.9.1",
+    "transformers==4.57.3",
+    "qwen-tts==0.1.1",
+    "huggingface_hub>=0.34",
+    "numpy>=2.0",
+    "soundfile>=0.13",
+]
+# Kokoro-82M：官方 PyPI 包 kokoro 自己带模型代码，G2P 在 misaki 里。
+# 中文必须额外装 misaki[zh]（默认只有 misaki[en]），否则中文文本会被拆成乱音。
+kokoro = [
+    "kokoro>=0.9.4",
+    "misaki[en,zh]>=0.9.4",
+    "torch>=2.2",
+    "numpy>=1.26",
+    "soundfile>=0.13",
+]
+# ChatTTS：PyPI 包名就是 ChatTTS（注意大小写）
+chattts = [
+    "ChatTTS>=0.2.5",
+    "torch>=2.1",
+    "torchaudio>=2.1",
+    "numpy>=1.26,<3",
+]
+# Qwen3-TTS：官方包 qwen-tts 会自己注册 qwen3_tts 架构，
+# 但把自己钉在 transformers==4.57.3 / accelerate==1.12.0 上（和 breeze 组一致）。
+qwen-tts = [
+    "qwen-tts>=0.1.1",
+    "torch>=2.2",
+    "torchaudio>=2.2",
+    "soundfile>=0.13",
+]
 edge = ["edge-tts>=6.1"]
 onnx = ["onnxruntime>=1.17", "numpy>=1.24", "soundfile>=0.12"]
 # Coqui 引擎（XTTS-v2 / YourTTS）：注意 coqui-tts 要求 python >=3.10、<3.15
+#
+# torchaudio 2.9 起把音频 IO 挪给了 torchcodec（还要另外装 FFmpeg 的 DLL），
+# 没装的话 `import TTS` 直接抛 ImportError。所以这里用 coqui 官方的 `[codec]` extra：
+# torchcodec 的版本由 coqui-tts 自己钉，跟着环境里的 torch 走——比我们在外面
+# 猜一个 torch 版本可靠（强行钉 torch<2.9 会把已经装好的新 torch 降回去）。
 coqui = [
-    "coqui-tts>=0.25,<0.29",
+    "coqui-tts[codec]>=0.25,<0.29",
     "torch>=2.2",
     "torchaudio>=2.2",
     "transformers>=4.57",

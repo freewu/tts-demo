@@ -11,11 +11,108 @@
 
 from __future__ import annotations
 
+import json
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from .. import audio, hub_utils, protocol
 from ..base import Config, Engine, EngineError
+
+# 已知「AutoModel 一定加载不了、得用官方推理代码」的架构，附带一句人话说明。
+# 这类仓库的 config.json 里有 model_type，但满世界（含最新 transformers）都没有实现，
+# 仓库自己也不带 modeling_*.py / auto_map，所以 trust_remote_code 也救不了。
+ARCH_HINTS: Dict[str, str] = {
+    "breeze": (
+        "Breeze TTS 2 的推理代码不在仓库里，要用官方的 breeze-tts"
+        "（github.com/breezeblue-ai/breeze-tts，infer.py / breeze_infer），"
+        "并且要求 12 GB 以上的 NVIDIA CUDA 显卡（它没有 CPU 推理路径）。"
+    ),
+}
+
+
+def _peek_config(root: str) -> Optional[Dict[str, Any]]:
+    """读快照里的 config.json（拿 model_type / architectures / auto_map）。"""
+    try:
+        with open(os.path.join(root, "config.json"), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _has_remote_code(root: str) -> bool:
+    """仓库里是否自带 transformers 自定义代码（顶层 *.py，如 modeling_xxx.py）。"""
+    try:
+        return any(name.endswith(".py") for name in os.listdir(root))
+    except OSError:
+        return False
+
+
+def _known_model_types() -> Optional[Set[str]]:
+    """已安装 transformers 认识的 model_type；没装（或读不到）时返回 None。"""
+    try:
+        from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+        return set(CONFIG_MAPPING.keys())
+    except Exception:
+        return None
+
+
+def _transformers_version() -> str:
+    try:
+        import transformers
+
+        return str(getattr(transformers, "__version__", "?"))
+    except Exception:
+        return "未安装"
+
+
+def arch_problem(
+    root: str,
+    known: Optional[Set[str]] = None,
+    hint: str = "",
+) -> Optional[str]:
+    """诊断「为什么这个仓库 AutoModel 加载不了」；能正常加载时返回 None。
+
+    三种情况放行（返回 None）：
+    - 仓库带 remote code / auto_map：`trust_remote_code=True` 就能加载；
+    - config.json 里的 model_type 已安装的 transformers 认识；
+    - 拿不到 config.json 或者拿不到 transformers 的架构表（不下判断，别误报）。
+
+    `known` 用于测试注入架构表，正常调用留空即可。
+    """
+    cfg = _peek_config(root)
+    if not cfg:
+        return None
+    model_type = str(cfg.get("model_type") or "").strip()
+    if not model_type:
+        return None
+    if cfg.get("auto_map") or _has_remote_code(root):
+        return None
+    table = _known_model_types() if known is None else known
+    if table is None or model_type in table:
+        return None
+
+    architectures = cfg.get("architectures") or []
+    arch = str(architectures[0]) if architectures else ""
+    lines = [
+        "这个仓库不能由 transformers 的 AutoModel 直接加载：",
+        f"· config.json 的 model_type = {model_type}"
+        + (f"（architectures = {arch}）" if arch else "")
+        + f"，已安装的 transformers {_transformers_version()} 里没有这个架构；",
+        "· 仓库也没带 modeling_*.py / auto_map，所以 trust_remote_code 帮不上；",
+    ]
+    known_hint = ARCH_HINTS.get(model_type, "")
+    if known_hint:
+        lines.append("· " + known_hint)
+    else:
+        lines.append(
+            "· 换更新的 transformers 要先确认它已支持该架构，"
+            "否则只能等官方推理代码，或用 options.local_dir 指向已转换好的目录。"
+        )
+    if hint:
+        lines.append("· " + hint)
+    return "\n".join(lines)
 
 
 class HfTransformersEngine(Engine):
@@ -48,7 +145,17 @@ class HfTransformersEngine(Engine):
         elif hub_utils.has_pattern(files, "config.json"):
             hint = "transformers"
         protocol.log(f"仓库结构：{hint}（共 {len(files)} 个文件）")
-        return {"local_path": path, "files": len(files), "structure": hint}
+
+        # 权重下完、装好依赖之前先把架构问题说清楚：别让用户等 2 GB 下完才发现加载不了
+        problem = arch_problem(path, hint=str(self.cfg.option.get("hint") or ""))
+        if problem:
+            protocol.log(problem, "warn")
+        return {
+            "local_path": path,
+            "files": len(files),
+            "structure": hint,
+            "arch_problem": problem,
+        }
 
     def _download(self) -> str:
         if self.local_path:
@@ -133,6 +240,9 @@ class HfTransformersEngine(Engine):
         try:
             self.model = AutoModel.from_pretrained(path, **kwargs)
         except Exception as exc:
+            problem = arch_problem(path, hint=str(self.cfg.option.get("hint") or ""))
+            if problem:
+                raise EngineError(f"AutoModel 无法加载该仓库：{exc}\n{problem}")
             raise EngineError(
                 f"AutoModel 无法加载该仓库：{exc}\n"
                 "提示：若仓库是 GGUF/ONNX 权重，需要对应引擎；"
@@ -191,6 +301,7 @@ class HfTransformersEngine(Engine):
         voice: Optional[str],
         speed: float,
         out_path: str,
+        extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         if self.model is None:
             self.load()

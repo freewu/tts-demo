@@ -44,6 +44,7 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     synth.add_argument("--voice", default=None)
     synth.add_argument("--speed", type=float, default=1.0)
     synth.add_argument("--out", default="out.wav")
+    synth.add_argument("--extra", default="", help="JSON 对象：额外参数（ref_audio / ref_text）")
 
     info = sub.add_parser("info", help="打印引擎信息")
     add_common(info)
@@ -114,11 +115,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
             if not text:
                 raise EngineError("文本为空")
             out_path = cfg.out_path()
+            extra = req.get("extra")
+            if not isinstance(extra, dict):
+                extra = None
             data = engine.synthesize(
                 text=text,
                 voice=req.get("voice"),
                 speed=float(req.get("speed") or 1.0),
                 out_path=out_path,
+                extra=extra,
             )
             protocol.result(rid, **data)
         elif cmd == "shutdown":
@@ -157,6 +162,7 @@ def cmd_synth(args: argparse.Namespace) -> int:
         voice=args.voice,
         speed=args.speed,
         out_path=args.out,
+        extra=json.loads(args.extra) if args.extra else None,
     )
     print(json.dumps(data, ensure_ascii=False, indent=2))
     return 0

@@ -88,10 +88,7 @@ class CoquiEngine(Engine):
         try:
             from TTS.api import TTS  # type: ignore
         except Exception as exc:
-            raise EngineError(
-                "缺少 coqui-tts，请先准备 python 环境（该模型需要 coqui extra）。"
-                f"原始错误: {exc}"
-            )
+            raise EngineError(_import_error(exc))
         gpu = bool(self.cfg.option.get("gpu", False))
         name = self._model_name()
 
@@ -186,11 +183,17 @@ class CoquiEngine(Engine):
         voice: Optional[str],
         speed: float,
         out_path: str,
+        extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         if self.tts is None:
             self.load()
 
-        speaker, speaker_wav = self._resolve_voice(voice)
+        ref_audio, _ref_text = self.reference(extra)
+        if ref_audio:
+            # 请求里选了克隆音色：参考音频优先，忽略内置说话人
+            speaker, speaker_wav = None, ref_audio
+        else:
+            speaker, speaker_wav = self._resolve_voice(voice)
         language = self._pick_language(text)
         kwargs: Dict[str, Any] = {"file_path": out_path, "text": text}
         if language:
@@ -273,6 +276,25 @@ class CoquiEngine(Engine):
             return "speed" in inspect.signature(self.tts.tts_to_file).parameters
         except Exception:
             return False
+
+
+def _import_error(exc: Exception) -> str:
+    """把 `import TTS` 的失败翻译成用户能动手的提示。
+
+    coqui-tts 自己还不会改依赖表：torchaudio ≥ 2.9 时解码器在 torchcodec 里，
+    没装就 `import TTS` 直接抛 ImportError（报错里能看到 torchcodec 这个词）。
+    我们的 coqui extra 用的是 coqui-tts[codec]，重装就能把 torchcodec 补上。
+    """
+    text = str(exc)
+    head = "缺少 coqui-tts，请先准备 python 环境（该模型需要 coqui extra）。"
+    if "torchcodec" not in text.lower():
+        return f"{head}原始错误: {text}"
+    return (
+        f"{head}原始错误: {text}\n"
+        "提示：torch/torchaudio ≥2.9 起把音频解码交给了 torchcodec，"
+        "装依赖时没装上它（或缺少 FFmpeg）。到「Python 环境」页点一下重新装依赖"
+        "（会按 coqui-tts[codec] 补装 torchcodec），装完就不用改 torch 版本了。"
+    )
 
 
 def _has(root: str, name: str) -> bool:

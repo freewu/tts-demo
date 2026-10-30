@@ -40,6 +40,7 @@ class EdgeEngine(Engine):
         voice: Optional[str],
         speed: float,
         out_path: str,
+        extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         edge_tts = self._import()
         voice = voice or DEFAULT_VOICE

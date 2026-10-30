@@ -6,7 +6,7 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 @dataclass
@@ -74,11 +74,33 @@ class Engine:
         voice: Optional[str],
         speed: float,
         out_path: str,
+        extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """合成到 out_path，返回 {"audio_path","sample_rate","duration_ms"}。"""
+        """合成到 out_path，返回 {"audio_path","sample_rate","duration_ms"}。
+
+        `extra` 是请求里透传下来的额外参数（目前主要是克隆音色的
+        `ref_audio` / `ref_text`），不认识的引擎直接忽略。
+        """
         raise NotImplementedError
 
     # --- 工具 -------------------------------------------------------
     @staticmethod
     def dumps(obj: Any) -> str:
         return json.dumps(obj, ensure_ascii=False)
+
+    @staticmethod
+    def reference(extra: Optional[Dict[str, Any]]) -> Tuple[Optional[str], Optional[str]]:
+        """从 extra 里取克隆参考音频 (路径, 参考文本)。
+
+        没给路径时返回 (None, 参考文本)，让调用方回落到内置音色；
+        给了路径但文件不在了就抛 EngineError（多半是用户把库里的文件删了）。
+        """
+        if not extra:
+            return None, None
+        raw = str(extra.get("ref_audio") or "").strip()
+        ref_text = str(extra.get("ref_text") or "").strip() or None
+        if not raw:
+            return None, ref_text
+        if not os.path.isfile(raw):
+            raise EngineError(f"参考音频不存在：{raw}（是不是被删了？重新上传一次）")
+        return raw, ref_text

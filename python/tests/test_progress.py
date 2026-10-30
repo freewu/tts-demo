@@ -160,6 +160,96 @@ class RegistryTest(unittest.TestCase):
             CoquiEngine(cfg2)._model_name(), "tts_models/multilingual/multi-dataset/xtts_v2"
         )
 
+    def test_coqui_import_error_points_at_torchcodec(self):
+        from tts_worker.engines.coqui import _import_error
+
+        # 普通缺包：只提示装 coqui extra，不提 torchcodec
+        plain = _import_error(ImportError("No module named 'TTS'"))
+        self.assertIn("coqui extra", plain)
+        self.assertNotIn("torchcodec", plain)
+
+        # torchaudio ≥2.9：要带出「重装依赖补 torchcodec」这条出路，而不是让用户降 torch
+        hinted = _import_error(
+            ImportError(
+                "From PyTorch 2.9, the torchcodec library is required for audio IO, "
+                "but it was not found in your environment."
+            )
+        )
+        self.assertIn("torchcodec", hinted)
+        self.assertIn("coqui-tts[codec]", hinted)
+
+    # ---- HuggingFace 引擎：架构预检 -------------------------------------
+    def _snapshot(self, config: dict, extra_files=()):
+        import json
+        import tempfile
+
+        root = tempfile.mkdtemp(prefix="hf-snap-")
+        if config is not None:
+            with open(os.path.join(root, "config.json"), "w", encoding="utf-8") as fh:
+                json.dump(config, fh)
+        for name in extra_files:
+            with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                fh.write("x = 1\n")
+        return root
+
+    def test_arch_problem_flags_unknown_model_type(self):
+        from tts_worker.engines.hf import arch_problem
+
+        root = self._snapshot(
+            {
+                "model_type": "breeze",
+                "architectures": ["BreezeForConditionalGeneration"],
+            }
+        )
+        msg = arch_problem(root, known={"llama", "qwen3", "vits"})
+        self.assertIsNotNone(msg)
+        # 三个关键信息都要给到：架构名、已装的 transformers、官方推理代码
+        self.assertIn("model_type = breeze", msg)
+        self.assertIn("BreezeForConditionalGeneration", msg)
+        self.assertIn("transformers", msg)
+        self.assertIn("breeze-tts", msg)
+        self.assertIn("trust_remote_code", msg)
+
+    def test_arch_problem_accepts_known_arch_and_remote_code(self):
+        from tts_worker.engines.hf import arch_problem
+
+        known = {"llama", "qwen3", "vits"}
+        # 认识的架构：不拦
+        self.assertIsNone(
+            arch_problem(self._snapshot({"model_type": "llama"}), known=known)
+        )
+        # 不认识但仓库自带 modeling_*.py：trust_remote_code 能救，不拦
+        self.assertIsNone(
+            arch_problem(
+                self._snapshot({"model_type": "breeze"}, ["modeling_breeze.py"]),
+                known=known,
+            )
+        )
+        # 不认识但 config 里有 auto_map：同上
+        self.assertIsNone(
+            arch_problem(
+                self._snapshot(
+                    {
+                        "model_type": "breeze",
+                        "auto_map": {"AutoModel": "modeling_breeze.Breeze"},
+                    }
+                ),
+                known=known,
+            )
+        )
+        # 没有 config.json：不下判断
+        self.assertIsNone(arch_problem(self._snapshot(None), known=known))
+
+    def test_arch_problem_appends_option_hint(self):
+        from tts_worker.engines.hf import arch_problem
+
+        msg = arch_problem(
+            self._snapshot({"model_type": "breeze"}),
+            known=set(),
+            hint="换个模型试试",
+        )
+        self.assertIn("换个模型试试", msg)
+
     def test_coqui_language_prefers_cjk(self):
         from tts_worker.base import Config
         from tts_worker.engines.coqui import CoquiEngine, XTTS_LANGS

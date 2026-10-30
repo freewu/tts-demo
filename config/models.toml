@@ -8,7 +8,11 @@
 # 字段说明
 #   id            唯一标识（URL / 文件名里使用，建议小写 + 连字符）
 #   name          展示名
-#   engine        python worker 里的引擎实现：mock | edge | hf-transformers
+#   engine        python worker 里的引擎实现：mock | edge | hf-transformers | coqui
+#                 | breeze | kokoro | chattts | qwen-tts | external
+#   platforms     限定只在某些系统出现（["windows"]），空表示不限
+#   requires_gpu  必须 NVIDIA 显卡；本机没 CUDA 时会直接禁止下载/启用
+#   clone         这个模型能做零样本克隆（界面会露出「克隆音色」上传区）
 #   repo          HuggingFace 仓库，形如 "owner/name"
 #   extras        python 包的可选依赖组（见 python/pyproject.toml）
 #   probe         启动/准备时是否联网探测 Hub 元数据（文件列表、大小、library）
@@ -18,17 +22,24 @@
 [[models]]
 id = "breeze-tts-2"
 name = "BreezeTTS 2"
-engine = "hf-transformers"
+engine = "breeze"
 repo = "BreezeBlue/Breeze-TTS-2"
-description = "Breeze 系列第二代语音合成模型（HuggingFace Hub 分发）。首次准备会自动探测仓库结构并下载权重。"
+description = "Breeze 系列第二代语音合成模型。权重在 HuggingFace（model_type=breeze，transformers 没有这个架构），推理必须走官方代码 github.com/breezeblue-ai/breeze-tts，本引擎会自动拉一份代码 + 装官方 pin 的依赖；官方只支持 CUDA，建议 12 GB 以上 NVIDIA 显卡。音色可以填 S0 这样的说话人，也可以直接填一句音色描述（voice design）。"
 languages = ["zh", "en"]
 sample_rate = 24000
-extras = ["hf"]
-requires_gpu = false
-size_hint = "首次准备时自动探测"
+clone = true
+extras = ["breeze"]
+# 官方实现是 bfloat16 + CUDA graph，CPU 上能启动但没有实用性；权重约 10 GB
+requires_gpu = true
+size_hint = "约 10 GiB（权重）+ 官方推理代码（约 200 KiB）"
 featured = true
 probe = true
-tags = ["hub", "transformers", "zero-shot"]
+tags = ["hub", "breeze", "zero-shot", "clone", "voice-design"]
+
+[models.options]
+# speaker / instruction / ref_audio + ref_text / cfg_scale / seed / code_dir 都可覆盖
+seed = 42
+cfg_scale = 1.0
 
 [[models.voices]]
 id = "default"
@@ -48,6 +59,8 @@ size_hint = "~0 MB（在线）"
 featured = true
 probe = false
 tags = ["online", "baseline"]
+# 只有 Windows 上才露出这条（edge-tts 依赖 Windows 自带的语音通道）
+platforms = ["windows"]
 
 [[models.voices]]
 id = "zh-CN-XiaoxiaoNeural"
@@ -71,6 +84,7 @@ description = "Coqui XTTS v2：零样本声音克隆 + 多语言合成，给一�
 languages = ["zh", "en", "ja", "ko", "fr", "de", "es", "it", "pt", "pl", "tr", "ru", "nl", "cs", "ar", "hu", "hi"]
 sample_rate = 24000
 extras = ["coqui"]
+clone = true
 requires_gpu = false
 size_hint = "约 1.9 GiB（model.pth 1.87 GB + dvae 210 MB + 说话人表）"
 featured = true
@@ -83,6 +97,156 @@ name = "默认（第一个内置说话人）"
 language = "zh"
 
 [[models]]
+id = "kokoro-82m"
+name = "Kokoro 82M"
+engine = "kokoro"
+repo = "hexgrad/Kokoro-82M"
+description = "Kokoro-82M：只有 82M 参数，CPU 上就能实时出声，音色质量在「小模型」里很能打。官方包是 PyPI 的 kokoro（KPipeline + misaki 做 G2P），不是 transformers 模型；中文音色 zf_/zm_ 前缀，英文 af_/am_ 前缀。"
+languages = ["zh", "en", "ja", "fr", "es", "hi", "it", "pt"]
+sample_rate = 24000
+extras = ["kokoro"]
+requires_gpu = false
+size_hint = "约 330 MiB（kokoro-v1_0.pth + 54 个音色）"
+featured = true
+probe = true
+tags = ["hub", "cpu-friendly", "lightweight", "multilingual"]
+
+[models.options]
+# device = "cpu"   # 想强制 CPU 就打开这行
+
+[[models.voices]]
+id = "zf_xiaoxiao"
+name = "晓晓（女声 / 中文）"
+language = "zh"
+[[models.voices]]
+id = "zf_xiaobei"
+name = "小北（女声 / 中文）"
+language = "zh"
+[[models.voices]]
+id = "zm_yunxi"
+name = "云希（男声 / 中文）"
+language = "zh"
+[[models.voices]]
+id = "af_heart"
+name = "Heart（女声 / 美英）"
+language = "en"
+[[models.voices]]
+id = "am_michael"
+name = "Michael（男声 / 美英）"
+language = "en"
+[[models.voices]]
+id = "bf_emma"
+name = "Emma（女声 / 英英）"
+language = "en"
+
+[[models]]
+id = "chattts"
+name = "ChatTTS"
+engine = "chattts"
+repo = "2Noise/ChatTTS"
+description = "ChatTTS：专门为中英对话口语训练的模型，会自己加停顿、语气词，听起来最像「聊天」。官方包是 PyPI 的 ChatTTS；音色没有名字，只能随机采样一个嵌入向量（或者用一段 wav 编码），所以音色填 random 即可。CPU 能跑，但比 Kokoro 慢不少。"
+languages = ["zh", "en"]
+sample_rate = 24000
+extras = ["chattts"]
+clone = true
+requires_gpu = false
+size_hint = "约 1.2 GiB（GPT + DVAE + Vocos + Decoder）"
+featured = true
+probe = true
+tags = ["hub", "dialogue", "cpu-friendly"]
+
+[models.options]
+# 音色支持：random（默认）/ 一段 spk_emb 字符串 / 一个参考 wav 的完整路径
+skip_refine_text = false
+temperature = 0.3
+repetition_penalty = 1.05
+
+[[models.voices]]
+id = "random"
+name = "随机音色（每次启动换一个）"
+language = "zh"
+
+[[models]]
+id = "qwen3-tts"
+name = "Qwen3-TTS 1.7B"
+engine = "qwen-tts"
+repo = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+description = "Qwen3-TTS：Qwen 官方语音合成，模型类型 qwen3_tts 只有 PyPI 的 qwen-tts 包能加载（裸 AutoModel 认不出来）。默认这条是 VoiceDesign 变体：音色填一句描述就能造声音；把 repo 换成 ...-CustomVoice 是内置说话人（如 Vivian），换成 ...-Base 是零样本克隆（要配 options.ref_audio + ref_text）。有 GPU 时很快，纯 CPU 能跑但很慢。"
+languages = ["zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"]
+sample_rate = 24000
+extras = ["qwen-tts"]
+# 把 repo 换成 ...-Base 才是真克隆；VoiceDesign 变体下选参考音频只当音色描述用
+clone = true
+requires_gpu = false
+size_hint = "约 4 GiB（1.7B + speech tokenizer）"
+featured = true
+probe = true
+tags = ["hub", "voice-design", "fine-grained", "multilingual"]
+
+[models.options]
+# 换变体只要改 repo：...-CustomVoice / ...-Base（还有 0.6B 的小号，小显存更合适）
+# speaker = "Vivian"      # CustomVoice 用
+# language = "Chinese"    # 不给就是 Auto
+# dtype = "bfloat16"      # 不给就是 GPU bf16 / CPU float32
+
+[[models.voices]]
+id = "default"
+name = "默认（音色描述见 options.instruction）"
+language = "zh"
+
+[[models]]
+id = "indextts-2"
+name = "IndexTTS 2"
+engine = "external"
+repo = "IndexTeam/IndexTTS-2"
+description = "IndexTTS 2：B 站（IndexTeam）的情感可控零样本克隆，效果很好，但只能用官方 index-tts 仓库跑：它要求 python < 3.12、torch==2.8.*、transformers==4.52.1、numba/keras 钉死版本，装进这里的共享 venv 会把 breeze / coqui 一起搞坏。所以这里只登记元数据，不在应用内下载和运行。"
+languages = ["zh", "en"]
+sample_rate = 22050
+extras = []
+requires_gpu = false
+size_hint = "约 8 GiB（gpt.pth + s2mel.pth + qwen0.6bemo4 + wav2vec2bert）"
+featured = false
+probe = true
+tags = ["hub", "clone", "emotion", "needs-official-code"]
+
+[models.options]
+hint = """官方用法（建议单独建 venv，python 3.10/3.11）：
+  git clone https://github.com/index-tts/index-tts && cd index-tts
+  uv sync            # 或 pip install -e .
+  把权重放到 checkpoints/（huggingface-cli download IndexTeam/IndexTTS-2 --local-dir checkpoints）
+  python -c "from indextts.infer_v2 import IndexTTS2; t=IndexTTS2(cfg_path='checkpoints/config.yaml', model_dir='checkpoints'); t.infer(spk_audio_prompt='ref.wav', text='要念的字', output_path='out.wav')"
+CPU 也能跑（启动时会提示 be patient），但一句长文本要等很久。"""
+docs = "https://github.com/index-tts/index-tts"
+
+[[models.voices]]
+id = "default"
+name = "默认（必须给参考音频）"
+language = "zh"
+
+[[models]]
+id = "fish-s2-pro"
+name = "Fish Speech S2 Pro"
+engine = "external"
+repo = "fishaudio/s2-pro"
+description = "Fish Speech S2 Pro（4B 慢速 AR + 400M 快速 AR，80+ 语言，支持 [tag] 内联情绪控制）：官方推理是 fish-speech 仓库里的 SGLang 引擎，只吃 NVIDIA + CUDA graph，权重还在 HF 的 gate 后面（研究许可、非商用，要先在网页上同意条款并用 HF_TOKEN 登录）。所以这里只登记元数据：本机没有 NVIDIA 显卡时，连下载都没意义。"
+languages = ["zh", "en", "ja", "ko", "es", "pt", "ar", "ru", "fr", "de", "it", "tr"]
+sample_rate = 24000
+extras = []
+requires_gpu = true
+size_hint = "约 9 GiB（两块 safetensors + codec.pth），且需要 HF 登录才能下"
+featured = false
+probe = true
+tags = ["hub", "gated", "needs-official-code", "cuda-only"]
+
+[models.options]
+hint = """官方用法（Linux + NVIDIA，12 GB 显存起步）：
+  git clone https://github.com/fishaudio/fish-speech && cd fish-speech
+  按 README 装依赖（SGLang 推理引擎），模型目录指向 huggingface-cli download fishaudio/s2-pro 的结果
+Gated 权重：先在 https://huggingface.co/fishaudio/s2-pro 页面同意条款，再设置 HF_TOKEN。
+许可证是 Fish Audio Research License（非商用）。"""
+docs = "https://github.com/fishaudio/fish-speech"
+
+[[models]]
 id = "your-tts"
 name = "YourTTS"
 engine = "coqui"
@@ -91,6 +255,7 @@ description = "Coqui YourTTS：多说话人零样本克隆（论文模型）。�
 languages = ["en", "fr", "de", "es", "pt"]
 sample_rate = 16000
 extras = ["coqui"]
+clone = true
 requires_gpu = false
 size_hint = "约 1.5 GiB（coqui 官方 release zip）"
 featured = false
