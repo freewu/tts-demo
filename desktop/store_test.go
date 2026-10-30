@@ -611,6 +611,38 @@ func TestSynthPickerOnlyListsEnabled(t *testing.T) {
 	app.WaitUntil(5*time.Second, func() bool { return f.seen("POST /api/synthesize") })
 }
 
+// TestSynthPickerSkipsBlockedEnabled 启用状态是记在盘上的，所以切了环境组以后
+// 会出现「已启用但这个组的互斥不让用」的模型：这种不该进合成页的下拉框。
+func TestSynthPickerSkipsBlockedEnabled(t *testing.T) {
+	f := newFixture(t)
+	f.setExtraModels([]map[string]any{{
+		"id": "indextts-2", "name": "IndexTTS 2", "engine": "indextts",
+		"description": "需要专用环境。",
+		"languages":   []string{"zh"}, "sample_rate": 22050,
+		"voices":  []any{map[string]any{"id": "default", "name": "默认"}},
+		"runtime": map[string]any{"state": "idle", "updated_at": 0, "voices": []string{}},
+		// 上次启用的，但当前激活的是共享环境
+		"active": true, "installed": true, "weights_cached": true,
+		"usable":         false,
+		"blocked_reason": "当前激活的是「共享环境」，这个模型在「IndexTTS 2 专用环境」里。",
+		"weights":        map[string]any{"state": "ready", "downloaded_bytes": 0, "total_bytes": 0},
+	}})
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+
+	app.Press("text:试听与参数")
+	app.WaitFor("id:synth-model", 5*time.Second)
+	app.Press("id:synth-model")
+	app.WaitFor("id:pick-edge-tts", 5*time.Second)
+	if app.Query("id:pick-indextts-2") != nil {
+		t.Fatal("已启用但本机不能用的模型不该出现在下拉里")
+	}
+}
+
 // TestSynthesizeShowsProgress 合成期间要有进度条（请求没有百分比，走不确定态）。
 func TestSynthesizeShowsProgress(t *testing.T) {
 	f := newFixture(t)

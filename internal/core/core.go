@@ -301,6 +301,8 @@ func InitWith(root *string) (*Core, error) {
 	if c.activeGroup != "" {
 		bus.Info("env", "激活的环境组："+c.groupLabel(c.activeGroup)+"（venv: "+p.VenvDirFor(c.activeGroup)+"）")
 	}
+	// 上次启用了哪些模型：也读回来，不然每次重启都要把它们重新点一遍「启用」
+	c.loadEnabled()
 
 	// 订阅事件总线：把 worker 上报的进度写进 runtime，并把结束态清干净
 	stream, cancel := bus.Subscribe()
@@ -1152,6 +1154,7 @@ func (c *Core) Activate(id string) (ModelRuntime, error) {
 
 	active := "已激活"
 	c.setState(id, "running", &active)
+	c.persistEnabled()
 	return c.StateOf(id), nil
 }
 
@@ -1174,22 +1177,41 @@ func (c *Core) Deactivate(id string) error {
 	}
 	message := "已禁用"
 	c.setState(id, "idle", &message)
+	c.persistEnabled()
 	return nil
 }
 
-// DeactivateAll 禁用所有模型。
+// DeactivateAll 把所有 worker 停掉，但**保留**启用列表。
+//
+// 内部用（切环境组 / 重建 venv）：这些场景模型需要从新的 venv 重新加载，
+// 但用户的「启用」意图没变，切回来不该再点一遍。真正想全部取消用 DisableAll。
 func (c *Core) DeactivateAll() {
 	c.mu.Lock()
 	workers := c.workers
 	c.workers = map[string]*worker.Worker{}
-	c.active = nil
+	enabled := map[string]bool{}
+	for _, id := range c.active {
+		enabled[id] = true
+	}
 	c.mu.Unlock()
 
 	for id, w := range workers {
 		w.Shutdown()
-		message := "已禁用"
+		message := "已卸载（下次合成时会自动加载）"
+		if !enabled[id] {
+			message = "已禁用"
+		}
 		c.setState(id, "idle", &message)
 	}
+}
+
+// DisableAll 是「全部禁用」：连记住的启用列表一起清掉（`POST /api/deactivate-all`）。
+func (c *Core) DisableAll() {
+	c.DeactivateAll()
+	c.mu.Lock()
+	c.active = nil
+	c.mu.Unlock()
+	c.persistEnabled()
 }
 
 // Synthesize 合成一段语音。

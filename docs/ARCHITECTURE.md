@@ -163,6 +163,27 @@ desktop: 粘贴绝对路径 + 导入      ┴→ POST /api/voices ─→ core.Sa
 - IndexTTS 的依赖靠官方仓库自己的 `pyproject.toml`：`pyenv.Install(bus, extras, sources...)`
   会对每组源码目录再跑一次 `pip install -e <dir>`，我们的 extras 里**不**声明它的 torch。
 
+## 启用的模型（`$TTS_HOME/config/state.toml`）
+
+「启用」是用户意图，不是磁盘事实（权重下完没下完由 `models/state/<id>/ready.json` 管），
+所以单独落在 `config/state.toml` 的 `enabled = [...]`：
+
+| 操作 | 对 `c.active` | 对 worker | 落盘 |
+| --- | --- | --- | --- |
+| `Core.Activate` | 加入（去重） | 拉起并 `Load()` | `persistEnabled()` |
+| `Core.Deactivate` | 移出 | `Shutdown()` | `persistEnabled()` |
+| `Core.DeactivateAll` | **不动**（切环境组 / 重建 venv 用） | 全部 `Shutdown()` | 不动 |
+| `Core.DisableAll` | 清空（`POST /api/deactivate-all`） | 全部 `Shutdown()` | `persistEnabled()` |
+
+要点：
+
+- `InitWith` 里 `loadEnabled()` 只恢复列表、**不拉 worker**（模型动辄几 GB，启动时不该吃内存/显存）；
+  合成路径本来就有兜底（`Synthesize` 发现 worker 没就绪就先 `Activate`），所以第一次合成时再加载；
+- 恢复时把 runtime 置成 `idle` + 「已启用（第一次合成时会自动加载）」；清单里已经没有的 id 直接丢掉，
+  坏文件按「没记录」处理（这只是个便利功能，不能因为它挡住启动）；
+- 启用列表可以跨环境组：切组后另一组的模型会同时是「已启用」和 `blocked_reason` 非空，
+  合成页的下拉框把这种滤掉（`enabledModels` / `SynthPanel` 都按 `active && !blocked_reason` 筛）。
+
 ## 引擎抽象（python/tts_worker/engines）
 
 - `edge`：`edge-tts`，在线合成，零权重。

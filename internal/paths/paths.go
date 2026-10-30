@@ -230,6 +230,12 @@ func (p *Paths) VenvDirFor(group string) string {
 // EnvSettingsFile 记录「当前激活的环境组」（`active = "indextts2"`）。
 func (p *Paths) EnvSettingsFile() string { return filepath.Join(p.Root, "config", "env.toml") }
 
+// StateFile 记录界面级选择（目前只有「上次启用了哪些模型」）。
+//
+// 和 `models/state/<id>/ready.json`（权重下完了没）分开：那个是磁盘事实，
+// 这个是用户的意图 —— 重启后该看到哪些模型是「已启用」。
+func (p *Paths) StateFile() string { return filepath.Join(p.Root, "config", "state.toml") }
+
 // PythonsDir 是应用内下载/托管的 python 版本，每个版本一个子目录。
 func (p *Paths) PythonsDir() string { return filepath.Join(p.Root, "pythons") }
 

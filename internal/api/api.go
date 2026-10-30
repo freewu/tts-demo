@@ -336,7 +336,7 @@ func (s *Server) deactivateModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deactivateAll(w http.ResponseWriter, _ *http.Request) {
-	s.Core.DeactivateAll()
+	s.Core.DisableAll()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

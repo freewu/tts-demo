@@ -19,10 +19,14 @@ func (u *ui) synthPage() core.Node {
 }
 
 // enabledModels 只返回「已启用」的模型：合成页只在这几个之间切换。
+//
+// 启用状态是记在盘上的（`config/state.toml`），所以切了环境组以后可能出现
+// 「已启用但本机不能用」的模型（另一个组的模型被互斥拦下）；这种不进下拉框，
+// 免得选了才发现不能用。
 func (u *ui) enabledModels() []ModelInfo {
 	out := make([]ModelInfo, 0, len(u.st.models))
 	for _, m := range u.data().models {
-		if m.Active {
+		if m.Active && m.BlockedReason == "" {
 			out = append(out, m)
 		}
 	}

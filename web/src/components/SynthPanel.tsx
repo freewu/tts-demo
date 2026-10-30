@@ -13,7 +13,12 @@ const isUsable = (m: ModelInfo) => m.weights?.state === "ready";
 
 export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
   // 只有「已启用」的模型能在这里选（还要求权重就绪，否则点了也是 409）
-  const enabled = useMemo(() => models.filter((m) => m.active), [models]);
+  // 启用状态记在盘上（config/state.toml），所以切了环境组以后可能出现
+  // 「已启用但本机不能用」的模型（另一个组的模型被互斥拦下）：这种不进下拉框。
+  const enabled = useMemo(
+    () => models.filter((m) => m.active && !m.blocked_reason),
+    [models],
+  );
   const fallback = useMemo(
     () => enabled.find(isUsable) ?? enabled[0],
     [enabled],
