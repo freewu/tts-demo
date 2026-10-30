@@ -104,6 +104,16 @@ func row(gap core.Points, children ...core.Node) core.Node {
 	}
 }
 
+// fill 是「占满剩余空间、但可以被压缩」的容器，装文字的地方用它。
+//
+// nsgo 的默认值照 React Native：FlexShrink 是 0。行里放一段长文本时，容器
+// 会按 max-content 撑开而不是折行——模型卡里那段说明就能把整列撑到比窗口还宽，
+// 右边「详情 / 启用」按钮直接被挤出屏幕。凡是行里装文字又要占满剩余宽度的地方，
+// 都得显式声明愿意被压缩。
+func fill(children ...core.Node) core.Node {
+	return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1}, Children: children}
+}
+
 func (u *ui) card(padding core.Points, children ...core.Node) core.Node {
 	return core.View{
 		StyleFunc: func() core.Style {
@@ -451,7 +461,7 @@ func (u *ui) kv(key string, value func() string) core.Node {
 			Children: []core.Node{u.muted(fixed(key), 12)},
 		},
 		core.View{
-			Style:    core.Style{FlexGrow: 1},
+			Style:    core.Style{FlexGrow: 1, FlexShrink: 1},
 			Children: []core.Node{u.text(value, 12, func() core.Color { return u.pal().Text })},
 		},
 	)
@@ -461,7 +471,7 @@ func (u *ui) kv(key string, value func() string) core.Node {
 func (u *ui) pageHeader(title, subtitle string, actions ...core.Node) core.Node {
 	right := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: actions}
 	return row(12,
-		core.View{Style: core.Style{FlexGrow: 1, Gap: 2}, Children: []core.Node{
+		core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, Gap: 2}, Children: []core.Node{
 			u.strong(fixed(title), 20, func() core.Color { return u.pal().Text }),
 			u.muted(fixed(subtitle), 12),
 		}},
@@ -514,7 +524,7 @@ func (u *ui) toast() core.Node {
 					}
 				},
 				Children: []core.Node{
-					core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
+					core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1}, Children: []core.Node{
 						u.text(fixed(text), 12, tone),
 					}},
 					u.button(fixed("×"), buttonQuiet, nil, func() {

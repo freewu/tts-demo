@@ -88,13 +88,10 @@ func (u *ui) logsPage() core.Node {
 							},
 						}},
 					},
-					core.View{
-						Style: core.Style{FlexGrow: 1},
-						Children: []core.Node{core.Text{
-							ContentFunc: func() string { return item().message },
-							StyleFunc:   func() core.Style { return core.Style{FontSize: 12, Color: u.pal().Text, LineHeightMultiple: 1.35} },
-						}},
-					},
+					fill(core.Text{
+						ContentFunc: func() string { return item().message },
+						StyleFunc:   func() core.Style { return core.Style{FontSize: 12, Color: u.pal().Text, LineHeightMultiple: 1.35} },
+					}),
 					// 单条复制：出问题时要贴给别人看的往往就是这一条
 					core.View{
 						Style:    core.Style{Padding: core.Edges{Top: 1}},

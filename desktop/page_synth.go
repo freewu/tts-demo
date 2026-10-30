@@ -98,7 +98,7 @@ func (u *ui) modelPicker() core.Node {
 						return s
 					},
 					Children: []core.Node{
-						core.View{Style: core.Style{FlexGrow: 1, Gap: 2}, Children: []core.Node{
+						core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, Gap: 2}, Children: []core.Node{
 							core.Text{ContentFunc: fixed(name), StyleFunc: func() core.Style {
 								c := u.pal().Text
 								if selected() {

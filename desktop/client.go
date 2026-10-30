@@ -25,10 +25,12 @@ type Voice struct {
 
 // ModelSpec 是 config/models.toml 里的一条模型定义（服务端 flatten 展开）。
 type ModelSpec struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Engine      string   `json:"engine"`
-	Repo        string   `json:"repo"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Engine string `json:"engine"`
+	Repo   string `json:"repo"`
+	// Homepage 是模型官网 / 项目页（后端已按 repo 补全，空 = 真的没有）。
+	Homepage    string   `json:"homepage"`
 	Description string   `json:"description"`
 	Languages   []string `json:"languages"`
 	Voices      []Voice  `json:"voices"`

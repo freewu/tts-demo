@@ -121,7 +121,7 @@ func (u *ui) footer() core.Node {
 func (u *ui) content() core.Node {
 	return core.View{
 		StyleFunc: func() core.Style {
-			return core.Style{FlexGrow: 1, Height: core.Pct(100), Padding: core.All(20), Gap: 14}
+			return core.Style{FlexGrow: 1, FlexShrink: 1, Height: core.Pct(100), Padding: core.All(20), Gap: 14}
 		},
 		Children: []core.Node{
 			core.Dynamic(func(*core.Scope) core.Node {
@@ -157,10 +157,10 @@ func scrollList(children []core.Node) core.Node {
 }
 
 // pageRoot 是三个页面的共同外壳：标题、提示、内容。
-func (u *ui) pageRoot(title, subtitle string, actions []core.Node, body core.Node) core.Node {
+func (u *ui) pageRoot(title, subtitle string, actions []core.Node, body ...core.Node) core.Node {
 	head := u.pageHeader(title, subtitle, actions...)
 	return core.View{
 		Style:    core.Style{FlexGrow: 1, Height: core.Pct(100), Gap: 14},
-		Children: []core.Node{head, body},
+		Children: append([]core.Node{head}, body...),
 	}
 }

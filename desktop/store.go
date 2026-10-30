@@ -82,6 +82,8 @@ type ui struct {
 	ver       *core.Signal[string]
 	// pickOpen 是合成页模型下拉的就地展开状态。
 	pickOpen *core.Signal[bool]
+	// filter 是「模型」页当前的筛选维度（模型多了以后比逐张卡片翻快）。
+	filter *core.Signal[string]
 	// refAudio 是当前选中的克隆参考音频（VoiceFile.ID，空 = 用内置音色）。
 	refAudio *core.Signal[string]
 	// refText 是参考音频对应的文字稿（Breeze / Qwen3-TTS 克隆要用）。
@@ -109,6 +111,7 @@ func newUI(cx *core.Scope) *ui {
 		outDir:    core.NewSignal(cx, ""),
 		ver:       core.NewSignal(cx, ""),
 		pickOpen:  core.NewSignal(cx, false),
+		filter:    core.NewSignal(cx, filterAll),
 		refAudio:  core.NewSignal(cx, ""),
 		refText:   core.NewSignal(cx, ""),
 		clonePath: core.NewSignal(cx, ""),
@@ -547,6 +550,71 @@ func (u *ui) playEntry(entry HistoryEntry) {
 
 // modelOpen 报告某个模型卡是不是展开着（默认收起）。
 func (u *ui) modelOpen(id string) bool { return u.data().expanded[id] }
+
+// ---------------------------------------------------------------- 模型筛选
+
+// 模型列表的筛选维度。
+const (
+	filterAll     = "all"
+	filterActive  = "active"
+	filterReady   = "ready"
+	filterMissing = "missing"
+	filterBlocked = "blocked"
+	filterClone   = "clone"
+)
+
+// filterLabel 是筛选维度的中文名（筛选生效时写在数量前面）。
+func filterLabel(id string) string {
+	switch id {
+	case filterActive:
+		return "已启用"
+	case filterReady:
+		return "权重就绪"
+	case filterMissing:
+		return "还没下完"
+	case filterBlocked:
+		return "本机不可用"
+	case filterClone:
+		return "可克隆"
+	default:
+		return "全部"
+	}
+}
+
+// matchFilter 判断一个模型是否属于这个筛选维度。
+func matchFilter(m ModelInfo, id string) bool {
+	switch id {
+	case filterActive:
+		return m.Active
+	case filterReady:
+		return m.Weights.Ready()
+	case filterMissing:
+		return !m.Weights.Ready()
+	case filterBlocked:
+		return m.BlockedReason != ""
+	case filterClone:
+		return m.Clone
+	default:
+		return true
+	}
+}
+
+// filterModels 返回当前筛选下要展示的模型。
+func filterModels(all []ModelInfo, id string) []ModelInfo {
+	if id == filterAll {
+		return all
+	}
+	out := make([]ModelInfo, 0, len(all))
+	for _, m := range all {
+		if matchFilter(m, id) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// modelFilter 是当前筛选维度。
+func (u *ui) modelFilter() string { return u.filter.Get() }
 
 // toggleModel 展开/收起模型卡详情。
 func (u *ui) toggleModel(id string) {

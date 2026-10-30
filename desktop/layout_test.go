@@ -165,3 +165,62 @@ func TestLogsCopy(t *testing.T) {
 		t.Fatalf("单条复制应该是单独一行：%q", got)
 	}
 }
+
+// TestWideModelTextFitsWindow 长文案不能把模型卡撑出窗口。
+//
+// nsgo 的样式照 React Native 的默认值：FlexShrink 是 0，也就是「只长不缩」。
+// 行里放一段长文本时容器会按 max-content 撑开而不折行——external 模型的
+// blocked_reason（一大段官方命令）就足以把整列撑到比窗口还宽，右边「详情 /
+// 启用」被挤出屏幕。用户看到的「模型项宽度不跟随窗体」就是这个。
+func TestWideModelTextFitsWindow(t *testing.T) {
+	long := strings.Repeat("这是一段很长的中文说明，用来看看会不会把卡片撑宽。", 12)
+	f := newFixture(t)
+	f.setExtraModels([]map[string]any{{
+		"id": "indextts-2", "name": "IndexTTS 2", "engine": "external",
+		"description": long,
+		"languages":   []string{"zh", "en"}, "sample_rate": 22050,
+		"voices":  []any{},
+		"runtime": map[string]any{"state": "idle", "updated_at": 0, "voices": []string{}},
+		"active":  false, "installed": false, "weights_cached": false, "usable": false,
+		"blocked_reason": "IndexTTS 2 没有内置引擎：这个模型需要用官方代码单独跑，本应用不能下载/启用。\n" +
+			"  git clone https://github.com/index-tts/index-tts && cd index-tts\n" +
+			"  python -c \"from indextts.infer_v2 import IndexTTS2; t=IndexTTS2(cfg_path='checkpoints/config.yaml', " +
+			"model_dir='checkpoints'); t.infer(spk_audio_prompt='ref.wav', text='要念的字', output_path='out.wav')\"",
+		"weights": map[string]any{"state": "missing", "downloaded_bytes": 0, "total_bytes": 0},
+	}})
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("id:nav-models", 5*time.Second)
+	app.Press("id:nav-models")
+	app.WaitFor("id:toggle-indextts-2", 5*time.Second)
+	app.Settle()
+
+	for _, size := range [][2]core.Points{{1180, 820}, {1600, 900}, {900, 700}} {
+		app.Resize(size[0], size[1])
+		app.Settle()
+
+		scroll := app.Find("id:page-scroll").Frame.Size
+		// 侧边栏 232 + 两端各 20 的页面留白
+		if want := size[0] - 232 - 40; scroll.Width != want {
+			t.Fatalf("窗口 %v 宽时滚动区是 %v，应该是 %v（被内容撑宽了）", size[0], scroll.Width, want)
+		}
+		// 标题区右边要留出「官网 + 详情 + 动作」三个按钮的位置，否则它们会被挤出窗口
+		head := app.Find("id:toggle-indextts-2").Frame.Size.Width
+		home := app.Find("id:homepage-indextts-2").Frame.Size.Width
+		btn := app.Find("id:download-indextts-2").Frame.Size.Width
+		// 卡片左右各 16 的内边距 + 标题和按钮行之间 10 的间距 + 行内两处 8 的间距
+		if need := head + 32 + 10 + home + 8 + 44 + 8 + btn; need > scroll.Width-4 {
+			t.Fatalf("窗口 %v 宽时模型卡要 %v 才放得下标题和三个按钮，滚动区只有 %v", size[0], need, scroll.Width)
+		}
+		// 长描述要折行（收起时最多两行），而不是一行横着铺出去
+		desc := app.Query("text:" + long)
+		if len(desc) != 1 {
+			t.Fatalf("应该恰好一段描述，找到 %d 段", len(desc))
+		}
+		if h := desc[0].Frame.Size.Height; h < 25 {
+			t.Fatalf("窗口 %v 宽时描述只有 %v 高，没有折行", size[0], h)
+		}
+	}
+}

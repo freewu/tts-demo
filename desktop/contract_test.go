@@ -38,7 +38,7 @@ func TestRealBackendContract(t *testing.T) {
 		t.Fatalf("/api/models: %v", err)
 	}
 	if len(models.Models) < 3 {
-		t.Fatalf("模型数 = %d，至少要有 breeze-tts-2 / edge-tts / mock", len(models.Models))
+		t.Fatalf("模型数 = %d，至少要有 breeze-tts-2 / edge-tts / kokoro-82m", len(models.Models))
 	}
 	ids := map[string]bool{}
 	for _, m := range models.Models {
@@ -50,13 +50,13 @@ func TestRealBackendContract(t *testing.T) {
 			t.Errorf("%s 缺少 runtime.state", m.ID)
 		}
 	}
-	for _, want := range []string{"breeze-tts-2", "edge-tts", "mock", "xtts-v2", "your-tts"} {
+	for _, want := range []string{"breeze-tts-2", "edge-tts", "kokoro-82m", "xtts-v2", "your-tts"} {
 		if !ids[want] {
 			t.Errorf("少了模型 %s", want)
 		}
 	}
 
-	// 每个模型都要有 weights 状态；没有 repo 的（mock）直接算就绪
+	// 每个模型都要有 weights 状态；没有 repo 的（edge-tts / your-tts）直接算就绪
 	byID := map[string]ModelInfo{}
 	for _, m := range models.Models {
 		byID[m.ID] = m
@@ -67,8 +67,8 @@ func TestRealBackendContract(t *testing.T) {
 			t.Errorf("%s 的 weights_cached 与 weights.state 不一致", m.ID)
 		}
 	}
-	if !byID["mock"].Weights.Ready() {
-		t.Error("mock 没有权重，应该直接 ready")
+	if !byID["your-tts"].Weights.Ready() {
+		t.Error("your-tts 没有 HF 仓库，应该直接 ready")
 	}
 	// 离线环境下 breeze 没下权重：不许激活，且要给出 409
 	if !byID["breeze-tts-2"].Weights.Ready() {
@@ -124,7 +124,7 @@ func TestRealBackendUI(t *testing.T) {
 	t.Setenv("TTS_NO_SPAWN", "1")
 
 	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
-	app.WaitFor("text:Mock 合成器", 10*time.Second)
+	app.WaitFor("text:Kokoro-82M", 10*time.Second)
 	app.Find("text:BreezeTTS 2")
 	app.Find("text:breeze")
 
@@ -134,12 +134,11 @@ func TestRealBackendUI(t *testing.T) {
 	if app.Query("id:enable-breeze-tts-2") != nil {
 		t.Error("权重没下完的模型不该有「启用」按钮")
 	}
-	// mock 没有仓库，权重直接算就绪 → 出现的是「启用 / 禁用」，不是「下载」
-	app.Find("text:无需权重")
-	if app.Query("id:download-mock") != nil {
+	// your-tts 没有 HF 仓库（权重走 GitHub release），不该出现「下载」按钮
+	if app.Query("id:download-your-tts") != nil {
 		t.Error("没有仓库的模型不该出现「下载」按钮")
 	}
-	app.Find("id:enable-mock")
+	app.Find("id:enable-your-tts")
 
 	app.Press("text:解释器与 venv")
 	app.WaitFor("text:应用内托管", 5*time.Second)

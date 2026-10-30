@@ -29,6 +29,21 @@ type fixture struct {
 	// breezeInstalling 让 breeze 停在「装依赖」这一步：还没开始下权重，
 	// 也就没有百分比，桌面壳得给不确定态进度条。
 	breezeInstalling bool
+	// extraModels 是追加在固定四条之后的模型，用来演某些尺寸/文案的极端情况
+	// （比如 external 模型那一大段 blocked_reason）。测试按需临时塞。
+	extraModels []map[string]any
+}
+
+func (f *fixture) setExtraModels(m []map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.extraModels = m
+}
+
+func (f *fixture) extraModelsSnapshot() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]any{}, f.extraModels...)
 }
 
 func (f *fixture) setBreezeInstalling(on bool) {
@@ -143,58 +158,64 @@ func newFixture(t *testing.T) *fixture {
 				"message":    "开始准备",
 			}
 		}
-		writeJSON(w, map[string]any{
-			"models": []any{
-				map[string]any{
-					"id": "mock", "name": "Mock 引擎", "engine": "mock",
-					"description": "用正弦波假装人声，离线可用。",
-					"languages":   []string{"zh"}, "sample_rate": 22050,
-					"voices": []any{
-						map[string]any{"id": "sine", "name": "正弦"},
-						map[string]any{"id": "formant", "name": "共振峰"},
-					},
-					"runtime": map[string]any{"state": "idle", "updated_at": 0, "voices": []string{}},
-					"active":  false, "installed": false, "weights_cached": true,
-					"weights": map[string]any{"state": "ready", "downloaded_bytes": 0, "total_bytes": 0},
+		models := []any{
+			map[string]any{
+				"id": "stub", "name": "Stub 引擎", "engine": "stub",
+				"description": "用正弦波假装人声，离线可用。",
+				"languages":   []string{"zh"}, "sample_rate": 22050,
+				"voices": []any{
+					map[string]any{"id": "sine", "name": "正弦"},
+					map[string]any{"id": "formant", "name": "共振峰"},
 				},
-				map[string]any{
-					"id": "edge-tts", "name": "Edge TTS", "engine": "edge",
-					"description": "微软在线语音，需要网络。",
-					"languages":   []string{"zh", "en"}, "sample_rate": 24000,
-					"voices":  []any{map[string]any{"id": "zh-CN-XiaoxiaoNeural"}},
-					"runtime": map[string]any{"state": "running", "updated_at": 0, "voices": []string{"zh-CN-XiaoxiaoNeural"}},
-					"active":  true, "installed": true, "weights_cached": true,
-					"weights": map[string]any{"state": "ready", "downloaded_bytes": 0, "total_bytes": 0},
-					"extras":  []string{"edge"},
-				},
-				map[string]any{
-					"id": "breeze-tts-2", "name": "BreezeTTS 2", "engine": "breeze",
-					"description": "Breeze 语音模型，需要先下权重。",
-					"languages":   []string{"zh"}, "sample_rate": 24000,
-					"voices":  []any{map[string]any{"id": "default", "name": "默认"}},
-					"repo":    "BreezeBlue/Breeze-TTS-2",
-					"runtime": breezeRuntime,
-					"active":  false, "installed": true,
-					"extras":         []string{"breeze"},
-					"requires_gpu":   true,
-					"weights":        breezeWeights,
-					"weights_cached": f.breezeIsReady(),
-				},
-				map[string]any{
-					"id": "your-tts", "name": "YourTTS", "engine": "coqui",
-					"description": "多说话人零样本克隆，权重非商用（CC BY-NC-ND 4.0）。",
-					"languages":   []string{"en", "fr"}, "sample_rate": 16000,
-					"voices":  []any{map[string]any{"id": "default", "name": "默认（需要参考音频）"}},
-					"repo":    "",
-					"clone":   true,
-					"runtime": map[string]any{"state": "running", "updated_at": 0, "voices": []string{"default"}},
-					"active":  f.cloneIsActive(), "installed": f.cloneIsActive(), "weights_cached": true,
-					"extras":    []string{"coqui"},
-					"tags":      []string{"coqui", "zero-shot", "non-commercial"},
-					"size_hint": "约 1.5 GiB（coqui 官方 release zip）",
-					"weights":   map[string]any{"state": "ready", "downloaded_bytes": 0, "total_bytes": 0, "message": "无需下载权重"},
-				},
+				"runtime": map[string]any{"state": "idle", "updated_at": 0, "voices": []string{}},
+				"active":  false, "installed": false, "weights_cached": true,
+				"weights": map[string]any{"state": "ready", "downloaded_bytes": 0, "total_bytes": 0},
 			},
+			map[string]any{
+				"id": "edge-tts", "name": "Edge TTS", "engine": "edge",
+				"homepage":    "https://github.com/rany2/edge-tts",
+				"description": "微软在线语音，需要网络。",
+				"languages":   []string{"zh", "en"}, "sample_rate": 24000,
+				"voices":  []any{map[string]any{"id": "zh-CN-XiaoxiaoNeural"}},
+				"runtime": map[string]any{"state": "running", "updated_at": 0, "voices": []string{"zh-CN-XiaoxiaoNeural"}},
+				"active":  true, "installed": true, "weights_cached": true,
+				"weights": map[string]any{"state": "ready", "downloaded_bytes": 0, "total_bytes": 0},
+				"extras":  []string{"edge"},
+			},
+			map[string]any{
+				"id": "breeze-tts-2", "name": "BreezeTTS 2", "engine": "breeze",
+				"description": "Breeze 语音模型，需要先下权重。",
+				"languages":   []string{"zh"}, "sample_rate": 24000,
+				"voices":   []any{map[string]any{"id": "default", "name": "默认"}},
+				"repo":     "BreezeBlue/Breeze-TTS-2",
+				"homepage": "https://huggingface.co/BreezeBlue/Breeze-TTS-2",
+				"runtime":  breezeRuntime,
+				"active":   false, "installed": true,
+				"extras":         []string{"breeze"},
+				"requires_gpu":   true,
+				"weights":        breezeWeights,
+				"weights_cached": f.breezeIsReady(),
+			},
+			map[string]any{
+				"id": "your-tts", "name": "YourTTS", "engine": "coqui",
+				"description": "多说话人零样本克隆，权重非商用（CC BY-NC-ND 4.0）。",
+				"languages":   []string{"en", "fr"}, "sample_rate": 16000,
+				"voices":  []any{map[string]any{"id": "default", "name": "默认（需要参考音频）"}},
+				"repo":    "",
+				"clone":   true,
+				"runtime": map[string]any{"state": "running", "updated_at": 0, "voices": []string{"default"}},
+				"active":  f.cloneIsActive(), "installed": f.cloneIsActive(), "weights_cached": true,
+				"extras":    []string{"coqui"},
+				"tags":      []string{"coqui", "zero-shot", "non-commercial"},
+				"size_hint": "约 1.5 GiB（coqui 官方 release zip）",
+				"weights":   map[string]any{"state": "ready", "downloaded_bytes": 0, "total_bytes": 0, "message": "无需下载权重"},
+			},
+		}
+		for _, m := range f.extraModelsSnapshot() {
+			models = append(models, m)
+		}
+		writeJSON(w, map[string]any{
+			"models": models,
 			"env":    map[string]any{"ready": true, "tool": "uv", "python_version": "3.12.3", "modules": []string{"soundfile"}},
 			"active": "edge-tts",
 		})
@@ -230,10 +251,10 @@ func newFixture(t *testing.T) *fixture {
 					"text": "你好，世界", "sample_rate": 24000, "duration_ms": 3336,
 				},
 				map[string]any{
-					"file": "mock-1.wav", "path": "C:/tts/out/mock-1.wav",
-					"audio_url": "/audio/mock-1.wav", "bytes": 61234,
+					"file": "stub-1.wav", "path": "C:/tts/out/stub-1.wav",
+					"audio_url": "/audio/stub-1.wav", "bytes": 61234,
 					"created_at": time.Now().Add(-time.Hour).UnixMilli(),
-					"model":      "mock", "voice": "sine",
+					"model":      "stub", "voice": "sine",
 					"text": "老录音", "sample_rate": 22050, "duration_ms": 1390,
 				},
 			},
@@ -258,9 +279,9 @@ func newFixture(t *testing.T) *fixture {
 			"env": map[string]any{"ready": true, "tool": "uv", "base_mismatch": false},
 		})
 	})
-	mux.HandleFunc("/api/models/mock/activate", func(w http.ResponseWriter, r *http.Request) {
-		f.record("POST /api/models/mock/activate")
-		writeJSON(w, map[string]any{"ok": true, "model": "mock", "runtime": map[string]any{"state": "running"}})
+	mux.HandleFunc("/api/models/stub/activate", func(w http.ResponseWriter, r *http.Request) {
+		f.record("POST /api/models/stub/activate")
+		writeJSON(w, map[string]any{"ok": true, "model": "stub", "runtime": map[string]any{"state": "running"}})
 	})
 	mux.HandleFunc("/api/models/breeze-tts-2/activate", func(w http.ResponseWriter, r *http.Request) {
 		// 真后端在权重没下完时回 409，桌面壳要把这句话原样显示出来
@@ -299,8 +320,8 @@ func newFixture(t *testing.T) *fixture {
 			<-f.synthBlock
 		}
 		writeJSON(w, map[string]any{
-			"model": "mock", "voice": "sine", "audio_path": "/tmp/out/mock.wav",
-			"audio_url": "/audio/mock.wav", "sample_rate": 22050, "duration_ms": 1390,
+			"model": "stub", "voice": "sine", "audio_path": "/tmp/out/stub.wav",
+			"audio_url": "/audio/stub.wav", "sample_rate": 22050, "duration_ms": 1390,
 		})
 	})
 	f.server = httptest.NewServer(mux)
@@ -359,13 +380,13 @@ func TestAgainstFakeBackend(t *testing.T) {
 	t.Setenv("TTS_NO_PLAY", "1")
 
 	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
-	app.WaitFor("text:Mock 引擎", 5*time.Second)
+	app.WaitFor("text:Stub 引擎", 5*time.Second)
 	app.Find("text:Edge TTS")
-	app.Find("text:已启用")
+	app.Find(`text:/^已启用$/`) // 模型卡上的状态胶囊（筛选胶囊叫「已启用 1」，不算）
 	app.Find("text:下载权重 → 启用模型 → 去「合成」说话；启用的模型可以同时有好几个")
 
-	app.Press("id:enable-mock")
-	app.WaitUntil(5*time.Second, func() bool { return f.seen("POST /api/models/mock/activate") })
+	app.Press("id:enable-stub")
+	app.WaitUntil(5*time.Second, func() bool { return f.seen("POST /api/models/stub/activate") })
 
 	app.Press("text:试听与参数")
 	app.Press("id:synth-sample")
@@ -373,7 +394,7 @@ func TestAgainstFakeBackend(t *testing.T) {
 	app.WaitUntil(5*time.Second, func() bool { return f.seen("POST /api/synthesize") })
 	app.WaitFor("text:最近一次合成", 5*time.Second)
 	app.Find("text:1.39 秒")
-	app.Find("text:mock.wav")
+	app.Find("text:stub.wav")
 
 	app.Press("text:解释器与 venv")
 	app.WaitFor(`text:/^3\.11\.9$/`, 5*time.Second)
@@ -413,8 +434,8 @@ func TestWeightsGate(t *testing.T) {
 	}
 
 	// 下完的模型不受影响
-	app.Press("id:enable-mock")
-	if !f.seen("POST /api/models/mock/activate") {
+	app.Press("id:enable-stub")
+	if !f.seen("POST /api/models/stub/activate") {
 		t.Fatal("就绪模型「启用」失效了")
 	}
 }
@@ -484,7 +505,7 @@ func TestSynthPickerOnlyListsEnabled(t *testing.T) {
 	if app.Query("id:pick-breeze-tts-2") != nil {
 		t.Fatal("没启用的模型不该出现在下拉里")
 	}
-	if app.Query("id:pick-mock") != nil {
+	if app.Query("id:pick-stub") != nil {
 		t.Fatal("没启用的模型不该出现在下拉里")
 	}
 
@@ -554,14 +575,14 @@ func TestHistoryPage(t *testing.T) {
 	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
 
 	app.Press("text:播放 · 删除 · 目录")
-	app.WaitFor("text:mock-1.wav", 5*time.Second)
+	app.WaitFor("text:stub-1.wav", 5*time.Second)
 	app.Find("text:edge-1.mp3")
 	app.Find("text:3.34 秒")
 	app.Find("text:你好，世界")
 	app.Find("id:history-play-edge-1.mp3")
-	app.Press("id:history-delete-mock-1.wav")
+	app.Press("id:history-delete-stub-1.wav")
 	// DELETE 是异步发出的，别按「按下即已到」来断言（跑全量测试时会被时序坑）
-	app.WaitUntil(5*time.Second, func() bool { return f.seen("DELETE /api/history/mock-1.wav") })
+	app.WaitUntil(5*time.Second, func() bool { return f.seen("DELETE /api/history/stub-1.wav") })
 }
 
 // TestSpawnDisabled 没有后端时不自动拉起进程，只提示。
@@ -590,7 +611,7 @@ func TestSpawnRealBackend(t *testing.T) {
 	t.Setenv("TTS_NO_PLAY", "1")
 
 	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
-	app.WaitFor("text:Mock 合成器", 3*time.Minute)
+	app.WaitFor("text:Stub 合成器", 3*time.Minute)
 	app.Find("text:后端已就绪")
 }
 

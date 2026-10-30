@@ -9,14 +9,31 @@ import (
 )
 
 func (u *ui) modelsPage() core.Node {
+	filter := func() string { return u.modelFilter() }
+	visible := func() []ModelInfo { return filterModels(u.data().models, filter()) }
+
 	list := core.Each(
-		func() []ModelInfo { return u.data().models },
+		visible,
 		func(m ModelInfo) string { return m.ID },
 		func(_ *core.Scope, item func() ModelInfo, _ func() int) core.Node { return u.modelCard(item) },
 	)
 	body := core.Show{
 		When: func() bool { return len(u.data().models) > 0 },
-		Then: func(*core.Scope) core.Node { return scrollList([]core.Node{list}) },
+		Then: func(*core.Scope) core.Node {
+			return scrollList([]core.Node{
+				core.Show{
+					// 筛选到空：“筛没了”跟“清单是空的”不是一回事，得说清楚
+					When: func() bool { return len(visible()) == 0 },
+					Then: func(*core.Scope) core.Node {
+						return u.card(16,
+							u.strong(func() string { return "没有「" + filterLabel(filter()) + "」的模型" }, 15, func() core.Color { return u.pal().Text }),
+							u.muted(fixed("换个筛选条件看看，模型一个都没少。"), 12),
+						)
+					},
+					Else: func(*core.Scope) core.Node { return list },
+				},
+			})
+		},
 		Else: func(*core.Scope) core.Node {
 			return u.card(16,
 				u.strong(fixed("还没有模型清单"), 15, func() core.Color { return u.pal().Text }),
@@ -26,8 +43,77 @@ func (u *ui) modelsPage() core.Node {
 	}
 	return u.pageRoot("模型", "下载权重 → 启用模型 → 去「合成」说话；启用的模型可以同时有好几个",
 		[]core.Node{u.button(fixed("刷新"), buttonQuiet, func() bool { return u.data().busy != "" }, u.refresh)},
+		u.modelFilters(),
 		body,
 	)
+}
+
+// modelFilters 是模型列表上方那行筛选胶囊 + 数量。
+//
+// 模型一多，「哪个启用了 / 哪个还没下 / 哪个本机跑不了」逐张卡片翻太慢；
+// 每颗胶囊上带着当前的数量，一眼就能看出清单的构成。
+func (u *ui) modelFilters() core.Node {
+	ids := []string{filterAll, filterActive, filterReady, filterMissing, filterBlocked, filterClone}
+	chips := make([]core.Node, 0, len(ids))
+	for _, id := range ids {
+		chips = append(chips, u.filterChip(id))
+	}
+	return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
+		core.View{
+			Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6, AlignItems: core.AlignCenter},
+			Children: chips,
+		},
+		u.muted(func() string {
+			total := len(u.data().models)
+			if u.modelFilter() == filterAll {
+				return fmt.Sprintf("共 %d 个模型", total)
+			}
+			return fmt.Sprintf("%s · 显示 %d / 共 %d 个模型", filterLabel(u.modelFilter()), len(filterModels(u.data().models, u.modelFilter())), total)
+		}, 11),
+	}}
+}
+
+// filterChip 是一颗可点的筛选胶囊，右边带着这个维度下的模型数量。
+func (u *ui) filterChip(id string) core.Node {
+	selected := func() bool { return u.modelFilter() == id }
+	count := func() int {
+		all := u.data().models
+		if id == filterAll {
+			return len(all)
+		}
+		return len(filterModels(all, id))
+	}
+	return base.Button{
+		TestID:   "filter-" + id,
+		Selected: selected,
+		OnPress:  func(core.PressEvent) { u.filter.Set(id) },
+		StyleFunc: func() core.Style {
+			p := u.pal()
+			s := core.Style{
+				Padding:      core.Symmetric(3, 10),
+				CornerRadius: 8,
+				BorderWidth:  1,
+				Background:   p.Surface,
+				BorderColor:  p.Border,
+				Hover:        &core.Style{Background: p.SurfaceHover},
+			}
+			if selected() {
+				s.Background = p.Accent.Faded(0.16)
+				s.BorderColor = p.Accent.Faded(0.5)
+			}
+			return s
+		},
+		Children: []core.Node{core.Text{
+			ContentFunc: func() string { return fmt.Sprintf("%s %d", filterLabel(id), count()) },
+			StyleFunc: func() core.Style {
+				c := u.pal().TextMuted
+				if selected() {
+					c = u.pal().Accent
+				}
+				return core.Style{FontSize: 12, Color: c, FontWeight: core.FontWeightMedium}
+			},
+		}},
+	}
 }
 
 // modelCard 是一张模型卡：状态、来源、参数与操作。
@@ -152,8 +238,10 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 		Children: []core.Node{
 			// 头一行：左边标题（可点开），右边「详情/收起 + 动作按钮」，都在右上角
 			row(10,
-				core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{head}},
+				fill(head),
 				row(8,
+					// 官网 / 项目页：清单里没写也会按 HF 仓库拼，两边都空才置灰
+					u.button(fixed("官网"), buttonQuiet, func() bool { return item().Homepage == "" }, func() { u.openHomepage(item()) }, "homepage-"+id),
 					// testID 跟着状态走：测试可以据此断言「现在到底是展开还是收起」
 					core.Dynamic(func(*core.Scope) core.Node {
 						if u.modelOpen(id) {
@@ -176,6 +264,12 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 				Then: func(*core.Scope) core.Node {
 					return core.View{Style: core.Style{Gap: 10}, Children: []core.Node{
 						u.tagChips(func() []string { return item().Tags }),
+						u.kv("官网", func() string {
+							if home := item().Homepage; home != "" {
+								return home
+							}
+							return "（这个模型没有官网地址）"
+						}),
 						u.kv("仓库", func() string {
 							m := item()
 							if m.Repo == "" {
@@ -299,6 +393,13 @@ func (u *ui) modelCard(item func() ModelInfo) core.Node {
 				},
 			},
 		},
+	}
+}
+
+// openHomepage 用系统浏览器打开模型的官网 / 项目页。
+func (u *ui) openHomepage(m ModelInfo) {
+	if err := openURL(m.Homepage); err != nil {
+		u.post(func() { u.st.fail(err.Error()) })
 	}
 }
 
