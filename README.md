@@ -149,7 +149,7 @@ just check           # gofmt + go vet + go test + python + 前端 + 桌面壳
 | id | 引擎 | 说明 |
 | --- | --- | --- |
 | `kokoro-82m` | `kokoro` | `hexgrad/Kokoro-82M`，82M 参数、**CPU 就能实时**，中英日等 8 种语言，需要 `kokoro` extras |
-| `chattts` | `chattts` | `2Noise/ChatTTS`，口语对话向（会自己加停顿/语气词），音色随机采样；CPU 能跑但慢，需要 `chattts` extras |
+| `chattts` | `chattts` | `2Noise/ChatTTS`，口语对话向（会自己加停顿/语气词），音色随机采样；CPU 能跑但慢（一句话几十秒），需要 `chattts` extras |
 | `qwen3-tts` | `qwen-tts` | `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign`，官方 `qwen-tts` 包加载；音色填一句描述即可，需要 `qwen-tts` extras |
 | `xtts-v2` | `coqui` | `coqui/XTTS-v2`，零样本声音克隆 + 17 种语言，需要 `coqui` extras |
 | `your-tts` | `coqui` | Coqui YourTTS，权重走 coqui 官方 GitHub release（无 HF 仓库），**非商用** |
@@ -295,7 +295,11 @@ language = "Chinese"
 
 * Kokoro 中文必须装到 `misaki[zh]`（`kokoro` extra 里已经带上），只装默认的 `misaki[en]` 会把中文念成乱音；
 * ChatTTS 的「音色」没有稳定名字，随机采样意味着**每次启动音色都不一样**；想固定就把它打印出来的
-  `spk_emb` 字符串粘到音色里（或者给一段 5~10 秒的干净参考 wav）；
+  `spk_emb` 字符串粘到音色里（或者给一段 3~10 秒的干净参考 wav）；
+* ChatTTS 的音色克隆在 CPU 上不便宜、也不稳定：它的音频 prompt 编码越长，GPT 越容易第一步就吐
+  eos（结果就是空音频），所以我们只取参考音频的**前 3 秒**，并且克隆时**不带** `[speed_5]`
+  这类提示词（带了实测只出 0.2 秒，且几乎静音）。生成不出声音时会直接报「换一段 3~10 秒的
+  干净人声」，而不是像以前那样空转十六分钟再抛 `RecursionError`；
 * Qwen3-TTS 默认用 GPU（`bfloat16`），CPU 上退回 `float32`：能跑，但 1.7B 在 CPU 上明显慢，想要快就换 0.6B。
 
 ### 独立环境（环境组）：IndexTTS 2
@@ -369,7 +373,8 @@ IndexTTS 2 这条链路完全在应用内：
   （不会为了报这个错去下载/加载模型）；
 * 各引擎怎么用这段音频：
   * `coqui`（XTTS v2 / YourTTS）→ `speaker_wav`，忽略内置说话人；
-  * `chattts` → `sample_audio_speaker()` 编出 `spk_emb`；
+  * `chattts` → `sample_audio_speaker()` 编出 `spk_smp`（**不是** `spk_emb`：两套编码格式
+    互斥，塞错就是 `lzma.LZMAError: Corrupt input data`），配 `txt_smp` 一起喂；
   * `qwen-tts` → `...-Base` 变体走 `generate_voice_clone(ref_audio, ref_text)`；
   * `breeze` → 官方 request 的 `ref_audio_path` + `ref_text`（**两个必须成对**，缺文字稿会明确报错）。
 

@@ -12,8 +12,15 @@ ChatTTS 是「对话口语」向的模型，官方 PyPI 包名就是 `ChatTTS`�
 * `load()` 会校验 `asset/` 下的文件 sha256，`source="local"` + `custom_path=<快照目录>`
   正好能用我们下载好的 HF 快照，不会重复下载；
 * 音色没有「名字」，只能随机采样一个 `spk_emb`，或者用一段参考音频编码
-  （`sample_audio_speaker`）。所以这里的「音色」支持三种写法：
-  `random`（默认，每次随机）、一段 spk_emb 字符串、或者一个本地 wav 路径；
+  （`sample_audio_speaker`）。注意这是**两套不同的数据**：
+    * `spk_emb`：`sample_random_speaker()` 采出来的 float16 一维向量，
+      `Speaker.apply()` 用 `_decode()` 解；
+    * `spk_smp`：`sample_audio_speaker(wav)` 从参考音频编出来的 prompt 编码
+      （uint16 二维 + 4 字节形状头），`Speaker.decode_prompt()` 解，配套 `txt_smp`。
+  两者都是一串 base16384 文本、长度也接近，塞错了就是
+  `lzma.LZMAError: Corrupt input data`（以前把参考音频的结果塞进 `spk_emb`，克隆必然炸）。
+  所以这里的「音色」支持三种写法：`random`（默认，每次随机）、一段 spk_emb/spk_smp
+  字符串（解码器试出来是哪一种）、或者一个本地 wav 路径（按 spk_smp 走）；
 * 语速靠 `params_infer_code.prompt` 里的 `[speed_5]` 之类控制，
   我们统一用 `audio.adjust_speed` 重采样，行为跟别的引擎一致。
 """
@@ -31,6 +38,41 @@ SAMPLE_RATE = 24000
 
 # 这些写法都表示「随机音色」
 RANDOM_VOICES = {"", "random", "default", "auto", "none"}
+
+# 克隆时参考音频最多取前几秒。ChatTTS 的 prompt 编码越长，gpt 越容易在第一步就吐
+# eos（= 空音频）：同一段人声实测 3 秒能出声，6 秒直接空。
+CLONE_SECONDS = 3.0
+
+
+def build_infer_params(
+    kind: str, data: str, ref_text: Optional[str], options: Dict[str, Any]
+) -> Dict[str, Any]:
+    """组装 `InferCodeParams` 的字段（抽出来是为了能单独测）。
+
+    `spk_emb` 和 `spk_smp` 是**互斥**的两套格式，塞错一个就是
+    `lzma.LZMAError: Corrupt input data`（见模块 docstring）。
+    """
+    params: Dict[str, Any] = {
+        "temperature": float(options.get("temperature", 0.3)),
+        "repetition_penalty": float(options.get("repetition_penalty", 1.05)),
+        # ChatTTS 的「空结果就重生成」是**没有上限的自我递归**（gpt.generate 里
+        # i == 0 就遇到 eos 时直接再调自己），实测能转十六分钟然后 RecursionError。
+        # 关掉它，由我们自己判空并报一句人话。
+        "ensure_non_empty": False,
+    }
+    if kind == "emb":
+        params["prompt"] = str(options.get("prompt") or "[speed_5]")
+        params["spk_emb"] = data
+        return params
+    # 克隆路径**不要**带 [speed_5] 这类 prompt：它跟音频 prompt 打架。
+    # 实测同一段 3 秒参考音频，带 prompt 只出 0.2 秒且几乎静音，不带能出 0.7 秒。
+    params["prompt"] = str(options.get("clone_prompt") or "")
+    # spk_smp 配 txt_smp：告诉模型这段 prompt 编码对应哪句话
+    params["spk_smp"] = data
+    text = (ref_text or "").strip()
+    if text:
+        params["txt_smp"] = text
+    return params
 
 
 class ChatTTSEngine(Engine):
@@ -82,7 +124,7 @@ class ChatTTSEngine(Engine):
             raise EngineError(f"ChatTTS 加载失败：{path} 里的 asset 不完整，重新点一次「下载」试试")
 
         self.chat = chat
-        self.spk_emb = self._resolve_voice(None)
+        self.spk_emb = self.chat.sample_random_speaker()
         protocol.log("ChatTTS 已加载：音色用随机采样嵌入（可在音色里填 spk_emb 或参考 wav 路径固定）")
         return {"voices": self.voices(), "sample_rate": self.sample_rate}
 
@@ -101,29 +143,57 @@ class ChatTTSEngine(Engine):
     # ------------------------------------------------------------------
     # 音色
     # ------------------------------------------------------------------
-    def _resolve_voice(self, voice: Optional[str]) -> str:
-        """把音色参数变成 chat 要的 spk_emb 字符串。"""
+    def _resolve_voice(self, voice: Optional[str]) -> tuple[str, str]:
+        """把音色参数变成 `(格式, 数据)`，格式是 `emb` 或 `smp`。"""
         picked = (voice or "").strip()
         if picked.lower() in RANDOM_VOICES:
             if self.spk_emb:
-                return self.spk_emb
+                return "emb", self.spk_emb
             emb = self.chat.sample_random_speaker()
             protocol.log("ChatTTS 随机采样了一个音色（每次启动都会换）")
-            return emb
+            return "emb", emb
         if os.path.isfile(picked):
-            return self._voice_from_audio(picked)
-        # 看起来像 base64 的 spk_emb（随机采样出来的那种字符串）
+            return "smp", self._audio_speaker(picked)
+        # 看起来像 base16384 的 spk_emb / spk_smp（都比一句话长得多）
         if len(picked) > 64:
-            return picked
+            return self._classify(picked), picked
         raise EngineError(
             f"ChatTTS 认不出音色 `{picked}`：请填 random、一段 spk_emb 字符串，或一个参考 wav 的完整路径"
         )
 
-    def _voice_from_audio(self, path: str) -> str:
-        # read_wav 只返回样本（16bit PCM 或 soundfile 解码），ChatTTS 内部按 24 kHz 处理
+    def _classify(self, data: str) -> str:
+        """判断这段字符串是 `spk_emb` 还是 `spk_smp`。
+
+        两种格式都是一串 base16384 文本，光看长度分不出来（随机音色的 emb 几十个字符，
+        短音频的 smp 也差不多），唯一可靠的办法是拿 ChatTTS 自己的解码器试一下。
+        """
+        speaker = getattr(self.chat, "speaker", None)
+        for kind, name in (("emb", "_decode"), ("smp", "decode_prompt")):
+            decode = getattr(speaker, name, None)
+            if decode is None:
+                continue
+            try:
+                decode(data)
+            except Exception:
+                continue
+            return kind
+        raise EngineError(
+            "这段音色数据两种格式都对不上（spk_emb / spk_smp），"
+            "填 random 或者用参考音频重新采样一次"
+        )
+
+    def _audio_speaker(self, path: str) -> str:
+        """参考音频 → `spk_smp`（prompt 编码，喂给 `InferCodeParams.spk_smp`）。"""
         import numpy as np
 
         samples = np.asarray(audio.read_wav(path), dtype="float32")
+        limit = int(CLONE_SECONDS * self.sample_rate)
+        if len(samples) > limit:
+            samples = samples[:limit]
+            protocol.log(
+                f"参考音频截到前 {CLONE_SECONDS:g} 秒再编码"
+                "（ChatTTS 的 prompt 越长越容易生成空音频）"
+            )
         protocol.log(f"用参考音频克隆音色：{path}")
         return self.chat.sample_audio_speaker(samples)
 
@@ -142,33 +212,42 @@ class ChatTTSEngine(Engine):
             raise EngineError("ChatTTS 还没加载")
         import ChatTTS
 
-        ref_audio, _ref_text = self.reference(extra)
+        ref_audio, ref_text = self.reference(extra)
         if ref_audio:
-            # 请求里选了克隆音色 → 用这段参考音频编出 spk_emb
-            spk = self._voice_from_audio(ref_audio)
+            # 请求里选了克隆音色 → 从参考音频编出 spk_smp（不是 spk_emb！）
+            kind, spk = "smp", self._audio_speaker(ref_audio)
         else:
-            spk = self._resolve_voice(voice)
+            kind, spk = self._resolve_voice(voice)
         infer = ChatTTS.Chat.InferCodeParams(
-            spk_emb=spk,
-            temperature=float(self.cfg.option.get("temperature", 0.3)),
-            repetition_penalty=float(self.cfg.option.get("repetition_penalty", 1.05)),
-            prompt=str(self.cfg.option.get("prompt") or "[speed_5]"),
+            **build_infer_params(kind, spk, ref_text, self.cfg.option)
         )
         refine = ChatTTS.Chat.RefineTextParams(
             prompt=str(self.cfg.option.get("refine_prompt") or ""),
         )
 
         protocol.progress("synth", 10, "ChatTTS 推理中…")
-        wavs = self.chat.infer(
-            [text],
-            params_infer_code=infer,
-            params_refine_text=refine,
-            skip_refine_text=bool(self.cfg.option.get("skip_refine_text", False)),
-        )
+        try:
+            wavs = self.chat.infer(
+                [text],
+                params_infer_code=infer,
+                params_refine_text=refine,
+                skip_refine_text=bool(self.cfg.option.get("skip_refine_text", False)),
+            )
+        except (ValueError, RecursionError) as exc:
+            # ChatTTS 生成不出声音时，要么 np.concatenate([]) 抛 ValueError，
+            # 要么自己重试到递归爆掉。两种都翻译成一句用户能行动的话。
+            raise EngineError(self._silent_hint(kind, exc)) from exc
         if not wavs:
-            raise EngineError("ChatTTS 没有产出音频")
+            raise EngineError(self._silent_hint(kind, None))
 
         data = self._to_numpy(wavs[0])
+        # 峰值用 Python 迭代算（不走 numpy），这样引擎逻辑在没装 numpy 的单测里也能跑
+        peak = max((abs(float(v)) for v in data), default=0.0)
+        if len(data) == 0 or peak < 1e-4:
+            raise EngineError(self._silent_hint(kind, None))
+        # 克隆路径出来的声音常常只有 0.07 的峰值（听得见但很小），拉回正常音量
+        if peak < 0.5:
+            data = data * (0.9 / peak)
         rate = max(0.5, min(2.0, float(speed or 1.0)))
         if abs(rate - 1.0) > 1e-3:
             import numpy as np
@@ -182,6 +261,21 @@ class ChatTTSEngine(Engine):
         }
 
     @staticmethod
+    def _silent_hint(kind: str, exc: Optional[BaseException]) -> str:
+        """生成不出声音时该告诉用户什么（比 RecursionError 有用）。"""
+        tail = f"（{type(exc).__name__}: {exc}）" if exc is not None else ""
+        if kind == "smp":
+            return (
+                "ChatTTS 用这段参考音频没生成出声音"
+                f"{tail}。换一段 3~10 秒、干净的单人说话音频再试，"
+                "或者把音色切回 random"
+            )
+        return (
+            f"ChatTTS 这次没生成出声音{tail}。把文本改短一点再试，"
+            "或者换一段参考音频"
+        )
+
+    @staticmethod
     def _to_numpy(chunk: Any) -> Any:
         import numpy as np
 
@@ -190,4 +284,4 @@ class ChatTTSEngine(Engine):
         return np.asarray(chunk, dtype="float32").reshape(-1)
 
 
-__all__ = ["ChatTTSEngine", "SAMPLE_RATE"]
+__all__ = ["ChatTTSEngine", "SAMPLE_RATE", "build_infer_params"]
