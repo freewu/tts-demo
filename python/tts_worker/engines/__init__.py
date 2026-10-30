@@ -15,6 +15,7 @@ _REGISTRY: Dict[str, str] = {
     "qwen-tts": "tts_worker.engines.qwen_tts:QwenTTSEngine",
     "external": "tts_worker.engines.external:ExternalEngine",
     "coqui": "tts_worker.engines.coqui:CoquiEngine",
+    "indextts": "tts_worker.engines.indextts:IndexTTSEngine",
 }
 
 

@@ -200,10 +200,10 @@ language = "zh"
 [[models]]
 id = "indextts-2"
 name = "IndexTTS 2"
-engine = "external"
+engine = "indextts"
 repo = "IndexTeam/IndexTTS-2"
 homepage = "https://github.com/index-tts/index-tts"
-description = "IndexTTS 2：B 站（IndexTeam）的情感可控零样本克隆，效果很好，但只能用官方 index-tts 仓库跑：它要求 python < 3.12、torch==2.8.*、transformers==4.52.1、numba/keras 钉死版本，装进这里的共享 venv 会把 breeze / coqui 一起搞坏。所以这里只登记元数据，不在应用内下载和运行。"
+description = "IndexTTS 2：B 站（IndexTeam）的情感可控零样本克隆。依赖和别的模型完全冲突（要 python 3.10/3.11、torch==2.8.*、transformers==4.52.1），所以它单独占一个 python 环境：到「Python 环境」页把「IndexTTS 2 专用环境」激活，其它模型会暂时按不可用处理，切回共享环境就恢复。"
 languages = ["zh", "en"]
 sample_rate = 22050
 extras = []
@@ -211,14 +211,23 @@ requires_gpu = false
 size_hint = "约 8 GiB（gpt.pth + s2mel.pth + qwen0.6bemo4 + wav2vec2bert）"
 featured = false
 probe = true
-tags = ["hub", "clone", "emotion", "needs-official-code"]
+venv = "indextts2"
+python = "3.11"
+source = "runtime/index-tts"
+tags = ["hub", "clone", "emotion", "isolated-env"]
 
 [models.options]
-hint = """官方用法（建议单独建 venv，python 3.10/3.11）：
+source_repo = "https://github.com/index-tts/index-tts"
+source_ref = "v2.0.0"
+source_marker = "indextts/infer_v2.py"
+hint = """IndexTTS 2 跑在自己的 venv（python 3.11 + torch 2.8）里，步骤：
+  1. 「Python 环境」页激活「IndexTTS 2 专用环境」（会自动建 venvs/indextts2）
+  2. 模型页点「下载」：先把官方源码放进 runtime/index-tts（需要的依赖由它自己的 pyproject 声明），再下 IndexTeam/IndexTTS-2 的权重
+  3. 回合成页选它、选一段参考音频就能念
+官方手工步骤（等价）：
   git clone https://github.com/index-tts/index-tts && cd index-tts
   uv sync            # 或 pip install -e .
-  把权重放到 checkpoints/（huggingface-cli download IndexTeam/IndexTTS-2 --local-dir checkpoints）
-  python -c "from indextts.infer_v2 import IndexTTS2; t=IndexTTS2(cfg_path='checkpoints/config.yaml', model_dir='checkpoints'); t.infer(spk_audio_prompt='ref.wav', text='要念的字', output_path='out.wav')"
+  huggingface-cli download IndexTeam/IndexTTS-2 --local-dir checkpoints
 CPU 也能跑（启动时会提示 be patient），但一句长文本要等很久。"""
 docs = "https://github.com/index-tts/index-tts"
 
