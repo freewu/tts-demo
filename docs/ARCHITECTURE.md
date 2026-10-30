@@ -19,10 +19,12 @@ tts-server (Go, net/http)
 
 | 包 | 职责 |
 | --- | --- |
-| `internal/core` | 门面：`Models` / `Prepare` / `Activate` / `Deactivate` / `Synthesize` / `Info`；权重状态与进度聚合 |
+| `internal/core` | 门面：`Models` / `Prepare` / `Activate` / `Deactivate` / `Synthesize` / `Info` / `ListVoices`·`SaveVoice`·`ImportVoice`·`DeleteVoice`；权重状态与进度聚合 |
 | `internal/api` | 路由（Go 1.22 `ServeMux` 的 `GET /api/models/{id}` 模式）、SSE、静态文件与 SPA 回退、错误码映射 |
-| `internal/models` | 解析 `models.toml`，多来源合并，`ModelSpec` / `Voice` |
-| `internal/paths` | 运行时目录布局（`TTS_HOME`、venv、模型缓存、产物、日志） |
+| `internal/models` | 解析 `models.toml`，多来源合并，`ModelSpec` / `Voice`（含 `platforms` 过滤） |
+| `internal/gpu` | CUDA 探测（venv `torch.cuda.is_available()` → `nvidia-smi` 兜底，90s 缓存），`requires_gpu` 的模型据此判定「本机不可用」 |
+| `internal/paths` | 运行时目录布局（`TTS_HOME`、venv、模型缓存、产物、日志、参考音频库） |
+| `internal/voices` | 克隆音色的参考音频库（`<root>/voices`）：内容寻址保存（`clone-<sha1前12位>`）、导入本机文件、挡目录穿越的 `Resolve`、wav 时长解析、32 MiB 上限 |
 | `internal/pyenv` | venv 创建（uv 优先）、`pip install -e .[extras]`、模块探测、worker 启动命令与环境变量 |
 | `internal/pythons` | 应用内下载 / 托管的 CPython（python-build-standalone），解释器探测与选择 |
 | `internal/worker` | 子进程生命周期、JSONL 收发、pending 请求表、日志转发 |
@@ -54,13 +56,16 @@ audio.go     试听：Windows MCI(winmm)、macOS afplay、Linux paplay/aplay/ffp
 状态更新只有一条路径：网络 goroutine → `Scope.Post` → 改 `store` → `rev.Set(+1)`，
 所有绑定（`ContentFunc` / `StyleFunc` / `Each` 的 items）都读 `rev`，因此不会出现并发写 UI。
 
+克隆音色的条形列表用 `core.Each`（`page_synth.go` 的 `cloneChips`），而不是把列表算完拼成静态节点：
+导入/删除之后库会变，`Each` 才按 key 增量更新，否则一进页面就把当时的库「冻」在界面上。
+
 ## worker 协议（JSONL）
 
 请求：
 
 ```json
 {"id":"1","cmd":"load"}
-{"id":"2","cmd":"synthesize","text":"你好","voice":"formant","speed":1.0}
+{"id":"2","cmd":"synthesize","text":"你好","voice":"formant","speed":1.0,"extra":{"ref_audio":"D:/voices/clone-0123456789ab.wav","ref_text":"参考音频的文字稿"}}
 {"id":"3","cmd":"prefetch"}
 {"id":"4","cmd":"voices"}
 {"id":"5","cmd":"shutdown"}
@@ -90,6 +95,9 @@ worker 实时进度 (progress:download)  ─┼→ WeightsStatus ─→ /api/mod
 
 - `EventBus` 的环形缓冲对同一 `(source, stage)` 的 `progress` 事件只保留最新一条，
   防止高频下载进度把真日志挤掉；SSE 订阅者仍然逐条收到。
+- 同一条事件还会通过 `EventBus.SetSink` 落到 `$TTS_HOME/logs/yyyy-mm-dd.log`（`events.FileSink`）：
+  按事件自己的时间戳分天、一行一次 append 不缓冲，退出/被 kill 也不丢已写的行；
+  重复的进度行（同阶段同内容）不写第二遍。
 - `core.InitWith` 起一个订阅 goroutine，把 `progress` 写进 `runtime.progress`（内存），
   `status` 进入 `ready` / `error` / `idle` 时清空，UI 不会卡在「下载中」。
 - 完成标记 `$TTS_HOME/models/state/<id>/ready.json` 记录 `repo` / `bytes` / `files` / 时间；
@@ -105,15 +113,59 @@ worker 实时进度 (progress:download)  ─┼→ WeightsStatus ─→ /api/mod
 | --- | --- | --- |
 | 权重没下完 / 依赖没装 → 启用 | 409 | `core.NotReadyError` |
 | id 不在清单里 | 404 | `core.UnknownModelError` |
-| 请求体非法 / 相对目录 / 非法文件名 | 400 | `api.badRequest` |
+| 请求体非法 / 相对目录 / 非法文件名 / 给不能克隆的模型传 `ref_audio` | 400 | `api.badRequest`、`core.ErrInvalidInput`、`voices.ErrBadInput` |
+| 参考音频在库里找不到 | 404 | `voices.ErrNotFound`（`errors.Is` 判定） |
 | 其他 | 500 | 其余 error |
+
+## 克隆音色（参考音频）
+
+```
+web: <input type=file>            ┐  multipart 字段 file
+desktop: 粘贴绝对路径 + 导入      ┴→ POST /api/voices ─→ core.SaveVoice / ImportVoice
+                                                          └→ voices.Store（内容寻址 clone-<sha1前12位>.<ext>）
+合成：{ref_audio: "<库里的文件名>", ref_text?: "..."}
+      └→ core.synthExtra（`clone = true` 才放行）→ voices.Resolve 换成绝对路径
+         └→ worker synthesize 的 `extra.ref_audio` / `extra.ref_text`
+            └→ Engine.reference(extra) → 各引擎各自用掉
+```
+
+- 清单里 `clone = true` 才露出上传区 / 才接受 `ref_audio`；参数校验放在 `core.Synthesize`
+  的**激活之前**——不能克隆的模型不该为了报错去下 10 GB 权重。
+- `Engine.reference()`（`base.py`）是唯一的解析入口：没给路径 → `(None, ref_text)`；
+  给了但文件不在 → `EngineError`（多半是用户删了库里的文件）。
+- 各引擎用法：`coqui` → `speaker_wav`；`chattts` → `sample_audio_speaker()`；
+  `qwen-tts` → `generate_voice_clone`；`breeze` → request 的 `ref_audio_path`+`ref_text`（必须成对）。
 
 ## 引擎抽象（python/tts_worker/engines）
 
 - `mock`：纯 Python 生成正弦/共振峰，零依赖，CI 与离线验证用。
 - `edge`：`edge-tts`，在线合成，零权重。
 - `hf-transformers`：`huggingface_hub` 下载快照 + `transformers` 加载，多策略探测推理接口。
+  下载完成时会跑一次架构预检（`hf.arch_problem()`：读快照 `config.json` 的 `model_type`，
+  比对已安装 transformers 的 `CONFIG_MAPPING`，再看仓库是否自带 `modeling_*.py` / `auto_map`），
+  认不出来就在日志里说明「为什么 AutoModel 加载不了」，别等启用时才炸；
+  `ARCH_HINTS` 里给已知必须走官方推理代码的架构（如 `breeze`）附一句人话说明。
+- `breeze`：Breeze TTS 2 专用。权重照旧走 HF 快照，推理代码在另一个仓库
+  （`breezeblue-ai/breeze-tts`），所以 `prefetch()` 会额外拉一份 zipball 摊平到
+  `<cache>/breeze-tts`（`options.code_dir` 可覆盖），`load()` 把它追加进 `sys.path` 后按官方 API
+  （`breeze_infer.runtime.load_runtime` + `models.fast_streaming.FastBreezeStreamingRuntime`）加载与合成；
+  音色既可以是说话人（`S0`），也可以是一句音色描述（`instruction`），克隆则要 `ref_audio` + `ref_text`。
+  官方只支持 CUDA：`prefetch()` / `load()` 一进门就 `require_cuda()`，探测不到 CUDA 直接抛
+  `EngineError`（说明「不能使用」+ 替代模型），`options.allow_cpu = true` 才放行。
 - `coqui`：`coqui-tts` 加载 XTTS v2 / YourTTS（`model.pth` + `config.json` 格式）。
+- `kokoro`：`kokoro.KPipeline` 加载 `hexgrad/Kokoro-82M`（`kokoro-v1_0.pth` + `voices/*.pt`）。
+  按音色前缀选 `lang_code`（`zf_*` → `z`），一个语言一个 pipeline（G2P 缓存在 pipeline 上）；
+  中文 G2P 依赖 `misaki[zh]`。82M，CPU 可实时。
+- `chattts`：`ChatTTS.Chat().load(source="local", custom_path=<快照>)` 加载 `2Noise/ChatTTS`，
+  音色没有名字：`sample_random_speaker()` 随机采样（每次启动都变），或 `sample_audio_speaker(wav)`
+  用参考音频编码；合成走 `infer(..., params_infer_code=InferCodeParams(spk_emb=...))`。
+- `qwen-tts`：`qwen_tts.Qwen3TTSModel.from_pretrained()`（只有这个包会注册 `qwen3_tts` 架构）。
+  按仓库名判变体：`-VoiceDesign` → `generate_voice_design(text, instruct)`、
+  `-CustomVoice` → `generate_custom_voice(text, speaker)`、`-Base` → `generate_voice_clone(text, ref_audio, ref_text)`；
+  `device_map` 自动（cuda → mps → cpu），dtype 自动（GPU bf16 / CPU float32）。
+- `external`：占位引擎，只服务清单里 `engine = "external"` 的两条（IndexTTS 2 / Fish Speech S2 Pro）。
+  `prefetch()` / `load()` / `synthesize()` 一律抛 `EngineError`，把 `options.hint` + `options.docs`
+  原样带给用户——这些模型必须用官方仓库单独跑，塞进共享 venv 会互相打爆依赖。
 
 新增引擎：继承 `Engine`，实现 `load()` / `synthesize()` / `voices()`，在 `engines/__init__.py` 的工厂里注册，然后在 `models.toml` 里把 `engine` 指向它。
 
@@ -121,10 +173,18 @@ worker 实时进度 (progress:download)  ─┼→ WeightsStatus ─→ /api/mod
 
 - `web/src/api.ts`：所有 HTTP 调用 + SSE 订阅。
 - `App.tsx`：模型列表（下载/启用/禁用）、SSE 日志流、15s 兜底轮询、环境横幅。
-- `ModelCard.tsx`：状态点、权重进度条（`weights.percent` / 单文件行）、Hub 探测结果、动作按钮
+- `ModelCard.tsx`：默认收起成三行（名字 / `id`·引擎·仓库 / 一句话描述），右上角是「详情 + 动作按钮」，
+  点标题展开 tags / 权重 / Hub；模型栏宽度给到 520px 且 `min-width: 0`，长文本折行而不是被裁掉。
+  状态点、权重进度条（`weights.percent` / 单文件行）、Hub 探测结果、动作按钮
   （权重没就绪时「启用」压根不渲染，「下载」按状态显示下载 / 下载中… / 继续下载）。
-- `SynthPanel.tsx`：已启用模型下拉、音色、语速，合成结果用 `<audio>` 播放 `/audio/{file}`。
+- 桌面壳的模型卡同理（`desktop/page_models.go`）：`store.expanded[id]` 记展开状态，默认全收起，
+  点标题或「详情」切换；`testID` 跟着状态走（`expand-<id>` / `collapse-<id>`），测试才好断言。
+- `SynthPanel.tsx`：已启用模型下拉、音色、语速，合成结果用 `<audio>` 播放 `/audio/{file}`；
+  `model.clone` 为真时多出「克隆音色」区（参考音频库下拉 + 上传 + 参考文本）。
+  音色的同步 effect 依赖 `[modelId, voiceKey]` 而不是 `voices` 数组本身——`voices` 每次轮询
+  都是新对象，直接依赖会把用户刚选的音色立刻打回第一个（看起来就是「音色切不了」）。
 - `LogPanel.tsx`：实时日志，可复制单行 / 复制全部。
+- 桌面壳的日志页把整块列表包在 `View{Selectable: true}`（nsgo 的选区）里，所以能像网页正文那样拖选、Ctrl+A 全选、Ctrl+C 复制；每行「复制」按钮的文字标成 `SelectableOff`，不会被选进去。行 key 用「时间戳 + 内容」而不是下标，否则新日志插到最上面会把每一行都重建，正在拖选的选区下一秒就没了。
 
 开发态 Vite 把 `/api`、`/audio` 代理到 `http://127.0.0.1:8848`；生产态 `go:embed` 之外由
 `tts-server` 用 `http.ServeFile` 托管 `web/dist`，找不到文件时回退 `index.html`。
@@ -139,7 +199,7 @@ worker 实时进度 (progress:download)  ─┼→ WeightsStatus ─→ /api/mod
 
 | 命令 | 覆盖 |
 | --- | --- |
-| `go test ./...` | 后端：清单合并 / 目录布局 / 权重门禁 / 事件去重 / Hub 解析与回退 / API 路由与错误码 / SSE |
-| `just py-test` | python worker：下载进度聚合、当前文件名、音频往返 |
-| `just desktop-check` | 桌面壳：gofmt + go vet + nsgotest 无头 UI 测试 |
+| `go test ./...` | 后端：清单合并 / 目录布局 / 权重门禁 / 事件去重 / Hub 解析与回退 / API 路由与错误码 / SSE / 参考音频库（内容寻址、目录穿越、wav 时长） |
+| `just py-test` | python worker：下载进度聚合、当前文件名、音频往返、克隆参考音频的解析与分派 |
+| `just desktop-check` | 桌面壳：gofmt + go vet + nsgotest 无头 UI 测试（含克隆区：只在 `clone = true` 的模型上出现、选克隆音色时请求不带 `voice`、粘贴路径导入 / 删除） |
 | `just web-check` | 前端 `tsc --noEmit` |

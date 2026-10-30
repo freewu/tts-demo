@@ -5,7 +5,10 @@
 - 一个 UI 里列出所有已注册的 TTS 模型，每张卡只有一个动作按钮：**下载 / 启用 / 禁用**（权重没下完就只给「下载」）。
 - 每个模型的 Python 依赖装在**项目自带的 venv** 里，不污染系统的 Python。
 - worker 以 JSONL 子进程协议运行，模型崩溃不会带崩主进程，切换模型 = 换一个 worker。
-- 首个内置管理的模型：`BreezeBlue/Breeze-TTS-2`；另外附带 `edge-tts`（在线、零权重）和 `mock`（纯 Python，用来离线验证整条链路）。
+- 内置管理的模型：CPU 就能跑的 `hexgrad/Kokoro-82M`、`2Noise/ChatTTS`、`Qwen/Qwen3-TTS`、`coqui/XTTS-v2`，
+  需要 NVIDIA 显卡的 `BreezeBlue/Breeze-TTS-2`（`breeze` 引擎：权重 + 官方推理代码，见下文），
+  在线零权重的 `edge-tts`（只在 Windows 上出现），以及用来离线验证链路的 `mock`。
+  另外登记了两个「本应用跑不了但值得知道」的模型（`IndexTTS 2` / `Fish Speech S2 Pro`），见「外部模型」。
 
 ```
 ┌─────────────┐   HTTP/SSE   ┌──────────────┐   JSONL stdio   ┌────────────────┐
@@ -138,21 +141,45 @@ just check           # gofmt + go vet + go test + python + 前端 + 桌面壳
 
 ## 模型
 
-`config/models.toml` 是唯一事实来源，内置五条：
+`config/models.toml` 是唯一事实来源，内置十条：
 
 | id | 引擎 | 说明 |
 | --- | --- | --- |
-| `breeze-tts-2` | `hf-transformers` | `BreezeBlue/Breeze-TTS-2`，需要 `hf` extras（transformers + torch） |
+| `kokoro-82m` | `kokoro` | `hexgrad/Kokoro-82M`，82M 参数、**CPU 就能实时**，中英日等 8 种语言，需要 `kokoro` extras |
+| `chattts` | `chattts` | `2Noise/ChatTTS`，口语对话向（会自己加停顿/语气词），音色随机采样；CPU 能跑但慢，需要 `chattts` extras |
+| `qwen3-tts` | `qwen-tts` | `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign`，官方 `qwen-tts` 包加载；音色填一句描述即可，需要 `qwen-tts` extras |
 | `xtts-v2` | `coqui` | `coqui/XTTS-v2`，零样本声音克隆 + 17 种语言，需要 `coqui` extras |
 | `your-tts` | `coqui` | Coqui YourTTS，权重走 coqui 官方 GitHub release（无 HF 仓库），**非商用** |
-| `edge-tts` | `edge` | 微软 Edge 在线语音，零权重、需要联网 |
+| `breeze-tts-2` | `breeze` | `BreezeBlue/Breeze-TTS-2`，权重走 HF、推理走官方代码，**必须有 NVIDIA 显卡**（见「关于 BreezeTTS 2」） |
+| `edge-tts` | `edge` | 微软 Edge 在线语音，零权重、需要联网；**只在 Windows 上出现** |
+| `indextts-2` | `external` | `IndexTeam/IndexTTS-2`，情感可控克隆；只登记元数据 + 官方命令，**必须用官方仓库单独跑** |
+| `fish-s2-pro` | `external` | `fishaudio/s2-pro`，Dual-AR + 80 语言；**gated 权重 + 只支持 NVIDIA（SGLang）**，只登记元数据 |
 | `mock` | `mock` | 纯 Python 正弦/共振峰，离线自测全链路 |
 
+克隆音色（参考音频）用清单里的 `clone = true` 打开：`xtts-v2` / `your-tts` / `chattts` /
+`qwen3-tts`（要换成 `...-Base` 变体才是真克隆）/ `breeze-tts-2`。合成页会多出「克隆音色」一行，
+参考音频存在数据目录的 `voices/` 下，所有能克隆的模型共用（详见「克隆音色」一节）。
+
+两条「只在特定环境出现」的规则：
+
+* `platforms = ["windows"]`：清单级开关，`edge-tts` 只在 Windows 上被加载，别的系统连列表里都看不到；
+* `requires_gpu = true`：本机探测不到 CUDA 时，卡片直接显示「本机不可用」+ 原因，按钮禁用，
+  也不会去下那 10 GB 权重（探测走 venv 里的 `torch.cuda.is_available()`，退路是 `nvidia-smi`；
+  两条都不可用时算「不确定」，一律放行，不误报）。
+
+`engine = "external"` 的模型（`indextts-2` / `fish-s2-pro`）是本应用**跑不了但值得知道**的模型：
+点「下载」会立刻返回一段说明（为什么不能用共享 venv、官方怎么跑、许可证限制），不会下任何东西。
+
 依赖按 extras 分组安装（`uv pip install -e .[<extra>]`），所以 `just env-model edge-tts`
-只装 `edge-tts`（几 MB、十来秒），而 `just env-model breeze-tts-2` 会拉 `hf` 那组
-（torch + transformers，Windows 上默认还是 CUDA 版，2~3 GB）。`xtts-v2` / `your-tts` 走 `coqui`
-那组（`coqui-tts` + torch + torchaudio + librosa），跟 `hf` 组有重叠；注意 `coqui-tts` 要求
-**Python ≥ 3.10、< 3.15**，解释器太老时先到「Python 环境」页换一个。
+只装 `edge-tts`（几 MB、十来秒）。
+
+* `kokoro-82m` → `kokoro` 组：`kokoro` + **`misaki[en,zh]`**（默认只装 `misaki[en]`，中文 G2P 缺了会念成乱音）；
+* `chattts` → `chattts` 组：`ChatTTS`（PyPI 上只有 sdist，装的时候要编译一下）；
+* `qwen3-tts` → `qwen-tts` 组：`qwen-tts` 自己会把 `transformers` 钉在 `4.57.3`（和 `breeze` 组同一个版本，不打架）；
+* `xtts-v2` / `your-tts` → `coqui` 组（`coqui-tts[codec]` + torch + torchaudio + librosa），
+  注意 `coqui-tts` 要求 **Python ≥ 3.10、< 3.15**，解释器太老时先到「Python 环境」页换一个；
+* `breeze-tts-2` → `breeze` 组（`torch==2.9.1` / `transformers==4.57.3` / `qwen-tts==0.1.1`，
+  官方 requirements 就是这么钉的，会顺带把 venv 里的 transformers 降到 4.57.3——`hf` 组的下限是 4.40，不冲突）。
 
 > **国内网络**：安装走 `uv`/`pip` 自己的配置，应用不额外插手，所以标准环境变量直接生效：
 > `set UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple`（或 `PIP_INDEX_URL=...`）
@@ -164,10 +191,53 @@ just check           # gofmt + go vet + go test + python + 前端 + 桌面壳
 
 ### 关于 BreezeTTS 2
 
-worker 采用「通用 HuggingFace 引擎」：下载快照后用 `AutoProcessor` / `AutoModel` 加载，再按顺序尝试
-`generate(text=...)` → `generate(**processor(text))` → `model.tts()` → `model.inference()` → `forward()`，
-第一个成功的接口即采用，全过程写进日志。因此不同架构的仓库通常改 `models.toml` 就能接上，
-实在特殊时用 `options = { local_dir = "..." }` 指向已转换好的本地目录。
+先说结论：**它的权重不可能用 `transformers` 的 `AutoModel` 加载**，所以单独有 `breeze` 引擎。
+
+- 权重里的 `config.json` 写的是 `model_type = "breeze"`（`BreezeForConditionalGeneration`），
+  transformers 至今（5.22.0 里也没有）**没有实现这个架构**，`AutoModel.from_pretrained` 必然报
+  `... model type breeze but Transformers does not recognize this architecture`；
+- 仓库里**没有** `modeling_*.py` / `auto_map`，所以 `trust_remote_code=true` 也救不了；
+- 官方推理代码不在权重仓库里，在 `github.com/breezeblue-ai/breeze-tts`（Apache-2.0），
+  **只支持 CUDA**，建议 12 GB 以上 NVIDIA 显卡。
+
+`python/tts_worker/engines/breeze.py` 按官方代码接上了：
+
+1. `下载` = 装 `breeze` extras + 下 HF 快照 + **自动拉一份官方推理代码**到
+   `$TTS_HOME/cache/breeze-tts`（走 codeload 的 zipball，不需要 git；直连失败会试
+   `TTS_BREEZE_MIRROR` / `TTS_PBS_MIRROR` 和内置的两个 GitHub 镜像）；
+2. `load()` 把代码目录追加进 `sys.path`，调 `breeze_infer.runtime.load_runtime` 加载权重，再包一层
+   `FastBreezeStreamingRuntime`；
+3. `synthesize()` 用官方模板（`tts_plain` / `tts_instruction` / `ref_clone_tata` / `ref_edit_tata`）
+   逐块收音频，拼成 24 kHz 单声道 wav。
+
+音色的三种玩法，和官方 CLI 参数一一对应（`[models.options]`，或直接改「音色」）：
+
+| 想要 | 怎么给 |
+| --- | --- |
+| 固定说话人 | 音色填 `S0` / `S1`（或 `options.speaker`） |
+| 音色描述（voice design / voice direction） | 音色直接填一句话（或 `options.instruction`），`cfg_scale = 4` 效果更好 |
+| 零样本克隆 | `options.ref_audio` + `options.ref_text`（必须成对，且音频要存在） |
+
+```toml
+[models.options]
+speaker = "S0"
+instruction = "Speak slowly with a restrained, serious tone."
+ref_audio = "D:/videos/ref.wav"     # 与 ref_text 成对
+ref_text = "参考音频的准确文字稿"
+cfg_scale = 4.0                     # voice design / direction 时放大更好
+seed = 42
+code_dir = "E:/tools/breeze-tts"    # 手动 clone 的官方代码（不给就自动下）
+```
+
+> **没有 CUDA 时直接拒绝**：`prefetch()` / `load()` 一进门就调 `require_cuda()`，
+> 探测到 `torch.cuda.is_available() == False` 就抛 `EngineError`，文案里写明「BreezeTTS 2 不能使用」、
+> 探测结果、以及能用的替代方案（`kokoro-82m` / `chattts` / `xtts-v2` / `edge-tts`）。
+> UI 侧还有一层：`requires_gpu = true` 且本机探测不到 CUDA 时，卡片直接显示「本机不可用」+ 原因，
+> 按钮禁用——**连权重都不会去下**。真要在 CPU 上硬试，加 `allow_cpu = true`（速度自担）。
+
+另外，如果有人把 `breeze-tts-2` 的 `engine` 改回 `hf-transformers`，`hf.py` 的架构预检
+（`arch_problem()`：读快照 `config.json` 的 `model_type`，比对已安装 transformers 的 `CONFIG_MAPPING`，
+再看仓库是不是自带 remote code）会在**下载完成时**就打出上面这段诊断，别等 10 GB 下完才发现加载不了。
 
 推理细节可以按模型覆盖（`[models.options]`）：
 
@@ -189,6 +259,79 @@ local_dir = "/path/to/weights"
 > `HF_ENDPOINT` 同时用于元数据探测、快照下载和 HF 缓存路径（`runtime/cache/hf`）。
 > 探测失败不会阻塞 UI，模型卡片上会显示原因。
 
+### 关于 Kokoro / ChatTTS / Qwen3-TTS
+
+这三个都能在 **CPU 上出声**，但各自的官方加载方式都不一样，所以各有一个引擎（不共用 `hf-transformers`）：
+
+| 模型 | 引擎 | 为什么不能走 `hf-transformers` | 音色怎么给 |
+| --- | --- | --- | --- |
+| Kokoro-82M | `kokoro` | 权重是 `kokoro-v1_0.pth` + 54 个 `voices/*.pt`，加载要 `kokoro.KPipeline`，G2P 在 `misaki` 里 | `zf_xiaoxiao` 这类音色 id；前缀决定语言（`z` 中文 / `a` 美英 / `b` 英英） |
+| ChatTTS | `chattts` | 权重是 GPT + DVAE + Vocos + Decoder 四件套，加载要 `ChatTTS.Chat().load(source="local", custom_path=...)`，还会校验 sha256 | 没有名字：`random`（默认，随机采样嵌入）、一段 `spk_emb` 字符串、或一个参考 wav 的完整路径 |
+| Qwen3-TTS | `qwen-tts` | `config.json` 的 `model_type = "qwen3_tts"` 只由 PyPI 的 `qwen-tts` 注册（`AutoConfig.register`），裸 `AutoModel` 认不出来 | 按变体：VoiceDesign 填一句描述，CustomVoice 填内置说话人，Base 配 `ref_audio` + `ref_text` |
+
+```toml
+# Kokoro：强制 CPU / 换设备
+[models.options]
+device = "cpu"
+
+# ChatTTS：口语化程度与语速提示词
+[models.options]
+temperature = 0.3
+repetition_penalty = 1.05
+prompt = "[speed_5]"
+
+# Qwen3-TTS：想换变体就改 repo（...-CustomVoice / ...-Base），0.6B 的小号更适合小显存
+[models.options]
+language = "Chinese"
+# speaker = "Vivian"
+# ref_audio = "D:/ref.wav"
+# ref_text = "参考音频的文字稿"
+```
+
+几个实操提醒：
+
+* Kokoro 中文必须装到 `misaki[zh]`（`kokoro` extra 里已经带上），只装默认的 `misaki[en]` 会把中文念成乱音；
+* ChatTTS 的「音色」没有稳定名字，随机采样意味着**每次启动音色都不一样**；想固定就把它打印出来的
+  `spk_emb` 字符串粘到音色里（或者给一段 5~10 秒的干净参考 wav）；
+* Qwen3-TTS 默认用 GPU（`bfloat16`），CPU 上退回 `float32`：能跑，但 1.7B 在 CPU 上明显慢，想要快就换 0.6B。
+
+### 外部模型（IndexTTS 2 / Fish Speech S2 Pro）
+
+这两个模型的清单条目里 `engine = "external"`，含义是：**本应用不下载、不加载、不合成**，
+点「下载 / 启用」会立刻返回一段说明（`options.hint` + `options.docs`），而不是先花几十 GB 流量再报个看不懂的 `ImportError`。
+
+| 模型 | 为什么进不来 | 官方怎么跑 |
+| --- | --- | --- |
+| `IndexTeam/IndexTTS-2` | 要求 `python < 3.12`、`torch==2.8.*`、`transformers==4.52.1`、`numba` / `keras` 钉死版本；装进共享 venv 会把 `breeze`（transformers 4.57.3）和 `coqui` 一起打爆 | `git clone github.com/index-tts/index-tts` → 单独 venv → 权重放 `checkpoints/` → `IndexTTS2(...).infer(...)` |
+| `fishaudio/s2-pro` | 官方推理是 `fish-speech` 仓库里的 **SGLang** 引擎，只吃 NVIDIA + CUDA graph；权重还在 HF 的 **gate** 后面（研究许可、非商用，要登录同意条款） | `git clone github.com/fishaudio/fish-speech` → 按 README 装 SGLang → 设 `HF_TOKEN` 后 `huggingface-cli download fishaudio/s2-pro` |
+
+清单里这两条的 `[models.options] hint` 就是上面「官方怎么跑」的完整命令，改 toml 就能换文案。
+要做成真正能跑，得给它们各配一个独立 venv/独立引擎——那是另一件事，不塞进这里的共享环境。
+
+### 克隆音色（参考音频）
+
+零样本克隆的模型都只要一段 3~15 秒的干净录音，所以界面上统一成一个「参考音频库」：
+
+* 存放位置：`<data dir>/voices/`（`GET /api/voices` 会连目录一起返回）；
+* 上传方式：web 端点「上传参考音频」直接传文件（`POST /api/voices`，multipart 字段名 `file`）；
+  桌面壳没有音频文件选择器（NSGo 的 picker 只处理图片），改成「粘贴完整路径 + 导入」
+  （同一个接口，`application/json {"path": "D:/ref.wav"}`），也可以自己把 wav 丢进 `voices/` 目录；
+* 内容寻址：文件名是 `clone-<sha1 前 12 位>.<ext>`，同样内容重复上传不会产生第二份；
+  上限 32 MiB，支持 `.wav/.flac/.mp3/.ogg/.m4a`；
+* 合成时前端只传 `ref_audio = <文件名>`（可选 `ref_text`），`core` 负责换成绝对路径塞进
+  worker 的 `extra`，前端拿不到也传不了任意路径（`Resolve()` 会挡掉目录穿越）；
+* 哪些模型能用由清单的 `clone = true` 决定，给不支持克隆的模型传 `ref_audio` 会被 400 拒绝
+  （不会为了报这个错去下载/加载模型）；
+* 各引擎怎么用这段音频：
+  * `coqui`（XTTS v2 / YourTTS）→ `speaker_wav`，忽略内置说话人；
+  * `chattts` → `sample_audio_speaker()` 编出 `spk_emb`；
+  * `qwen-tts` → `...-Base` 变体走 `generate_voice_clone(ref_audio, ref_text)`；
+  * `breeze` → 官方 request 的 `ref_audio_path` + `ref_text`（**两个必须成对**，缺文字稿会明确报错）。
+
+参考音频优先于内置音色：选了克隆音色，合成页的音色下拉会锁住（提示「用克隆音色」），
+要切回内置音色点「不用克隆」即可。命令行同样能克隆：`tts say "文本" --model xtts-v2 --ref-audio clone-0123456789ab.wav`
+（`--ref-audio` 吃库里的 id 或本机绝对路径，`--ref-text` 给文字稿）。
+
 ### 关于 Coqui（XTTS v2 / YourTTS）
 
 这两个模型不能用 `hf-transformers` 引擎——它们的权重是 coqui 自己的格式（`model.pth` +
@@ -205,6 +348,10 @@ local_dir = "/path/to/weights"
 - 语言：`option.language` 优先，其次看文本里有没有 CJK（→ `zh-cn`），再退 `en`。
 - `coqui-tts` 的 wheel 要求 **Python ≥ 3.10、< 3.15**；`torch` / `torchaudio` / `librosa`
   会和 `hf` 组共用，两个都装不会重复下载。
+- torchaudio 2.9 起音频解码挪给了 `torchcodec`（还要另外装 FFmpeg 的 DLL），没装的话
+  `import TTS` 直接 `ImportError`。所以 `coqui` 组装的是 **`coqui-tts[codec]`**：`torchcodec`
+  的版本由 coqui 自己钉，跟着环境里的 torch 走，我们不去硬降 torch。
+  老环境里 `import TTS` 报 torchcodec 时，接口会把 coqui 判成「依赖缺失」，重新点「下载」即可补上。
 
 ### 权重下载与启用门槛
 
@@ -212,7 +359,11 @@ local_dir = "/path/to/weights"
 `bytes / total_bytes / files_done / files_total / file / file_bytes / file_total_bytes`，
 Go 侧聚合成 `/api/models` 里每个模型的 `weights` 字段，三端（Web / NSGo 桌面壳 / CLI）都能看到。
 
-下载卡片的进度区是**两行**：
+模型卡默认**收起成三行**（名字 · `id`/引擎/仓库 · 一句话描述），右上角固定放着「详情 + 动作按钮」，
+点标题或「详情」才展开 tags / 仓库 / 语言 / 权重 / Hub 这些细节；正在下载的卡片在收起状态也会显示一根细进度条，
+不会让人以为卡住了。
+
+展开后的进度区是**两行**：
 
 1. `3/12 文件 · 1.2 GiB / 2.8 GiB · 42%`
 2. `model-00001-of-00002.safetensors · 512 MiB / 1.0 GiB · 50%`（当前文件自己的进度，`downloading` 时才出现）
@@ -277,8 +428,10 @@ wav / mp3 都能放 —— 以前用 `Media.SoundPlayer` 只认 wav，edge-tts �
 | GET · PUT | `/api/settings` | 权重目录 / 产物目录（`""` = 恢复默认） |
 | GET | `/api/history?limit=n` | 生成记录（扫产物目录 + sidecar） |
 | DELETE | `/api/history/{file}` | 删一条记录（音频 + sidecar） |
-| POST | `/api/synthesize` | `{model, text, voice?, speed?}` → 返回 `audio_url` |
+| POST | `/api/synthesize` | `{model, text, voice?, speed?, ref_audio?, ref_text?}` → 返回 `audio_url` |
 | GET | `/api/env` · POST `/api/env/setup` | 查看 / 准备 Python 环境 |
+| GET · POST | `/api/voices` | 克隆音色库：列表 / 上传（multipart `file` 或 `{"path": ...}`） |
+| DELETE | `/api/voices/{id}` | 删一条参考音频 |
 | GET | `/api/hub/{owner}/{repo}` | 探测 HF 仓库（文件、体积、结构提示） |
 | GET | `/api/logs` · `/api/events` | 历史日志 / SSE 实时事件 |
 | GET | `/api/python` | 解释器清单 + 应用内托管版本 |
@@ -289,6 +442,11 @@ wav / mp3 都能放 —— 以前用 `Media.SoundPlayer` 只认 wav，edge-tts �
 ```bash
 curl -s localhost:8848/api/synthesize -H 'content-type: application/json' \
   -d '{"model":"mock","text":"你好","voice":"formant","speed":1.0}'
+
+# 克隆音色：先把参考音频传进库，拿到的 id 当作 ref_audio 用
+curl -s localhost:8848/api/voices -F 'file=@ref.wav'
+curl -s localhost:8848/api/synthesize -H 'content-type: application/json' \
+  -d '{"model":"xtts-v2","text":"你好","ref_audio":"clone-0123456789ab.wav"}'
 ```
 
 ## CLI
@@ -303,6 +461,7 @@ tts settings --models-dir D:\tts-models --out-dir D:\tts-out
 tts history --limit 20      # 生成记录
 tts deactivate [<model>]
 tts say "文本" --model mock --voice formant --speed 1.0 -o out.wav
+tts say "文本" --model xtts-v2 --ref-audio clone-0123456789ab.wav   # 克隆音色
 tts serve --port 8848
 ```
 
@@ -318,13 +477,20 @@ $TTS_HOME/
 │   └── state/<id>/ready.json  # 权重下载完成标记，没有它不许激活
 ├── cache/{hf,out}/       # HF 缓存、合成结果（可在「设置」页改位置）
 ├── config/layout.json    # 自定义权重目录 / 产物目录（没有就是默认）
-├── logs/                 # 运行日志
+├── logs/                 # 运行日志，按天一个文件：2026-10-30.log
+├── voices/               # 克隆音色的参考音频（界面里「克隆音色」上传的就是这里）
 └── config/models.toml    # 用户模型清单（可选）
 ```
 
 相关环境变量：`TTS_HOME`、`TTS_PORT`、`TTS_MODELS_FILE`、`TTS_PYTHON`、
 `HF_ENDPOINT`、`HF_HOME`、`HF_HUB_CACHE`、`TTS_HF_OFFLINE`、
-`TTS_PBS_MIRROR`、`TTS_PBS_TAG`、`GITHUB_TOKEN`、`TTS_NO_PREWARM`（跳过启动时的 Hub 预热探测）。
+`TTS_PBS_MIRROR`、`TTS_BREEZE_MIRROR`（breeze 引擎拉官方代码的镜像，不设就复用 `TTS_PBS_MIRROR`）、
+`TTS_PBS_TAG`、`GITHUB_TOKEN`、`HF_TOKEN`（下 gated 权重时用）、
+`TTS_NO_PREWARM`（跳过启动时的 Hub 预热探测）。
+
+日志除了推到界面（日志页 / SSE）之外，还会同步落到 `$TTS_HOME/logs/yyyy-mm-dd.log`：
+一行一条，`时间  级别  来源  内容`，跨天自动换文件，出问题直接把当天那个文件发出去就行。
+下载进度行会去重（同一阶段同一个百分比只写一次），不会把真日志冲掉。
 
 ## Python 版本管理
 
@@ -411,7 +577,7 @@ Windows / 原生 Linux / macOS 直接透传系统 `go`（`TTS_GO` 可覆盖）�
 | 2 | **模型** | 下载 / 启用 / 禁用、权重下载两行进度、状态与 Hub 探测、tags |
 | 3 | **生成记录** | 播放 / 删除 / 打开目录 |
 | 4 | **Python 环境** | 解释器清单、应用内下载、重建 venv |
-| 5 | **日志** | 进度与错误，2 秒刷新；**「复制全部」整段复制，每行右侧「复制」单条复制** |
+| 5 | **日志** | 进度与错误，2 秒刷新；**正文可直接拖选**（跨行、Ctrl+A 全选、Ctrl+C 复制），**「复制全部」整段复制，每行右侧「复制」单条复制**；同一份内容还会落到 `$TTS_HOME/logs/yyyy-mm-dd.log` |
 | 6 | **设置** | 权重目录 / 产物目录 |
 
 页面都是整页滚动（高度链一路 `Pct(100)` + `FlexShrink`，不是靠内容撑开），提示统一走右下角
@@ -428,7 +594,11 @@ Toast（`Position: Fixed`，不占布局，可手动关）。
 
 ## 已知限制
 
-- `BreezeTTS-2` 的推理签名依赖仓库实际结构；本仓库实现了通用多策略探测，若该仓库使用自定义推理脚本，需要按需补一个引擎。
+- `BreezeTTS-2` 既没 remote code，transformers 也没有 `breeze` 架构，所以单独写了 `breeze` 引擎
+  （自动拉官方 `breeze-tts` 代码）；**没有 CUDA 时直接拒绝**（连权重都不下），要硬试得开 `allow_cpu`。
+- `IndexTTS 2` / `Fish Speech S2 Pro` 只用 `external` 引擎登记元数据：本应用不下载也不运行，
+  点按钮只会给出官方跑法与限制（IndexTTS 要 python < 3.12，Fish 是 gated + 只支持 SGLang/NVIDIA）。
+- `edge-tts` 带 `platforms = ["windows"]`：非 Windows 平台连模型列表里都不会出现。
 - `hf` extras 会拉起 `torch`，首次安装体积较大（建议先 `just env-model mock` 验证链路）。
 - 中文表格在等宽终端里可能对不齐（CJK 宽度问题），不影响功能。
 - 主动取消下载还没有实现：中途关掉应用，下次「继续下载」会从 `.incomplete` 断点续传。

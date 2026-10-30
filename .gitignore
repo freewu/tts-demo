@@ -11,6 +11,7 @@ web/vite.config.d.ts
 web/*.tsbuildinfo
 .runtime/
 .tmp/
+.tmpserve/
 *.log
 /audio/
 .DS_Store
@@ -21,5 +22,6 @@ python/**/*.egg-info/
 python/.venv/
 .env
 .env.local
+desktop/desktop
 desktop/desktop.exe
 desktop/tts-manager-desktop*
