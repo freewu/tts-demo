@@ -130,6 +130,19 @@ type ModelInfo struct {
 	BlockedReason string `json:"blocked_reason"`
 }
 
+// EnvGroup 是一组共用一个 venv 的模型（共享环境 + 各模型的专用环境）。
+type EnvGroup struct {
+	Name    string   `json:"name"`
+	Label   string   `json:"label"`
+	VenvDir string   `json:"venv_dir"`
+	Python  string   `json:"python"`
+	Models  []string `json:"models"`
+	Active  bool     `json:"active"`
+	Created bool     `json:"created"`
+	Note    string   `json:"note"`
+	Problem string   `json:"problem"`
+}
+
 // EnvStatus 是 python 虚拟环境的状态。
 type EnvStatus struct {
 	Ready        bool     `json:"ready"`
@@ -143,6 +156,8 @@ type EnvStatus struct {
 	VenvBase     *string  `json:"venv_base"`
 	BaseMismatch bool     `json:"base_mismatch"`
 	Message      string   `json:"message"`
+	// ActiveGroup 是当前激活的环境组（空 = 共享环境）。
+	ActiveGroup string `json:"active_group"`
 }
 
 // Interpreter 是一个可用的 python 解释器。

@@ -11,6 +11,7 @@ import (
 
 func (u *ui) pythonPage() core.Node {
 	body := scrollList([]core.Node{
+		u.groupsCard(),
 		u.envCard(),
 		u.interpretersCard(),
 		u.managedCard(),
@@ -24,6 +25,106 @@ func (u *ui) pythonPage() core.Node {
 		},
 		body,
 	)
+}
+
+// groupsCard 画环境组切换器：共享环境 + 各模型的专用环境。
+//
+// 依赖互相打架的模型（IndexTTS 2 要 torch 2.8 / python 3.11，breeze 要
+// torch 2.9）各占一个 venv，同一时间只有一组能激活——切过去之后别的组的模型
+// 会显示「不可用」，所以这个卡片要一直摆在最上面。
+func (u *ui) groupsCard() core.Node {
+	groups := func() []EnvGroup { return u.data().groups }
+	busy := func() bool { return u.data().busy != "" }
+
+	// 只有一个共享环境时不摆这块（普通用户别被「切换器」吓到）
+	if len(groups()) < 2 {
+		return row(0)
+	}
+
+	list := core.Each(
+		groups,
+		func(g EnvGroup) string { return g.Name },
+		func(_ *core.Scope, item func() EnvGroup, _ func() int) core.Node {
+			active := func() bool { return item().Active }
+			return core.View{
+				StyleFunc: func() core.Style {
+					style := core.Style{
+						Gap:          6,
+						Padding:      core.Symmetric(10, 12),
+						CornerRadius: 10,
+						BorderWidth:  1,
+						BorderColor:  u.pal().Border,
+						Background:   u.pal().Surface,
+					}
+					if active() {
+						style.BorderColor = u.pal().Accent.Faded(0.6)
+						style.Background = u.pal().Accent.Faded(0.08)
+					}
+					return style
+				},
+				Children: []core.Node{
+					row(8,
+						u.strong(func() string { return item().Label }, 13, func() core.Color { return u.pal().Text }),
+						core.Show{
+							When: active,
+							Then: func(*core.Scope) core.Node {
+								return u.chip(fixed("已激活"), func() core.Color { return u.pal().Success })
+							},
+							Else: func(*core.Scope) core.Node {
+								return u.button(fixed("用这组"), buttonQuiet, busy, func() {
+									u.activateGroup(item().Name)
+								}, groupTestID(item().Name))
+							},
+						},
+						core.View{Style: core.Style{FlexGrow: 1}},
+					),
+					u.text(func() string {
+						parts := []string{}
+						if py := item().Python; py != "" {
+							parts = append(parts, "python "+py)
+						}
+						if item().Created {
+							parts = append(parts, "venv 已建")
+						} else {
+							parts = append(parts, "venv 未建")
+						}
+						parts = append(parts, item().VenvDir)
+						return strings.Join(parts, " · ")
+					}, 11, func() core.Color { return u.pal().TextMuted }),
+					core.Show{
+						When: func() bool { return item().Note != "" },
+						Then: func(*core.Scope) core.Node {
+							return u.text(func() string { return item().Note }, 11, func() core.Color { return u.pal().TextMuted })
+						},
+					},
+					core.Show{
+						When: func() bool { return item().Problem != "" },
+						Then: func(*core.Scope) core.Node {
+							return u.text(func() string { return item().Problem }, 11, func() core.Color { return u.pal().Warning })
+						},
+					},
+				},
+			}
+		},
+	)
+
+	return u.card(16,
+		row(8,
+			u.strong(fixed("环境组"), 14, func() core.Color { return u.pal().Text }),
+			u.text(fixed("依赖互相冲突的模型各用一个 venv，同一时间只能激活一组"), 11,
+				func() core.Color { return u.pal().TextMuted }),
+			core.View{Style: core.Style{FlexGrow: 1}},
+		),
+		list,
+	)
+}
+
+// groupTestID 给每组一个稳定的测试 id（共享环境叫 shared）。
+func groupTestID(name string) string {
+	if name == "" {
+		return "group-shared"
+	}
+	return "group-" + name
 }
 
 func (u *ui) envCard() core.Node {

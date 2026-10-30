@@ -34,6 +34,9 @@ type fixture struct {
 	// extraModels 是追加在固定四条之后的模型，用来演某些尺寸/文案的极端情况
 	// （比如 external 模型那一大段 blocked_reason）。测试按需临时塞。
 	extraModels []map[string]any
+	// groups 是 /api/python 返回的环境组；activeGroup 记当前激活的那个。
+	groups      []map[string]any
+	activeGroup string
 	// edgeVoices 覆盖 edge-tts 的音色列表，默认只有晓晓：
 	// 用来演「worker 后来报上来一批新音色」。
 	edgeVoices []string
@@ -293,8 +296,26 @@ func newFixture(t *testing.T) *fixture {
 		f.record("DELETE " + r.URL.Path)
 		writeJSON(w, map[string]any{"ok": true})
 	})
+	mux.HandleFunc("/api/env/activate", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		group := str(body["venv"])
+		f.mu.Lock()
+		f.activeGroup = group
+		for _, item := range f.groups {
+			item["active"] = str(item["name"]) == group
+		}
+		f.mu.Unlock()
+		f.record("POST /api/env/activate venv=" + group)
+		writeJSON(w, map[string]any{
+			"ok":     true,
+			"env":    map[string]any{"ready": true, "tool": "uv", "active_group": group},
+			"groups": f.groupList(),
+		})
+	})
 	mux.HandleFunc("/api/python", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{
+			"groups": f.groupList(),
 			"report": map[string]any{
 				"interpreters": []any{
 					map[string]any{"id": "3.12.3", "path": "/usr/bin/python3", "version": "3.12.3", "source": "system", "label": "系统", "usable": true, "selected": true},
@@ -305,7 +326,10 @@ func newFixture(t *testing.T) *fixture {
 				"can_download":  true,
 				"recommended":   []string{"3.12", "3.11"},
 			},
-			"env": map[string]any{"ready": true, "tool": "uv", "base_mismatch": false},
+			"env": map[string]any{
+				"ready": true, "tool": "uv", "base_mismatch": false,
+				"active_group": f.activeGroupNow(),
+			},
 		})
 	})
 	mux.HandleFunc("/api/models/stub/activate", func(w http.ResponseWriter, r *http.Request) {
@@ -359,6 +383,39 @@ func newFixture(t *testing.T) *fixture {
 	f.server = httptest.NewServer(mux)
 	t.Cleanup(f.server.Close)
 	return f
+}
+
+// defaultGroups 造出「共享环境 + IndexTTS 2 专用环境」两组。
+func defaultGroups() []map[string]any {
+	return []map[string]any{
+		{
+			"name": "", "label": "共享环境", "venv_dir": "C:/data/venv",
+			"python": "", "models": []string{"stub", "edge-tts", "breeze-tts-2"},
+			"active": true, "created": true,
+		},
+		{
+			"name": "indextts2", "label": "IndexTTS 2 专用环境",
+			"venv_dir": "C:/data/venvs/indextts2", "python": "3.11",
+			"models": []string{"indextts-2"}, "active": false, "created": false,
+			"note":    "IndexTTS 2：B 站的情感可控零样本克隆。",
+			"problem": "本机没有 python 3.11：先在下面下载一个 3.11，再激活这组",
+		},
+	}
+}
+
+func (f *fixture) groupList() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.groups == nil {
+		f.groups = defaultGroups()
+	}
+	return append([]map[string]any{}, f.groups...)
+}
+
+func (f *fixture) activeGroupNow() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.activeGroup
 }
 
 func (f *fixture) record(line string) {
@@ -953,4 +1010,64 @@ func TestModelCardCollapses(t *testing.T) {
 	app.Press("id:collapse-your-tts")
 	app.WaitFor("id:expand-your-tts", 5*time.Second)
 	app.WaitUntil(5*time.Second, func() bool { return app.Query("text:non-commercial") == nil })
+}
+
+// TestEnvGroupSwitcher 「Python 环境」页要能切环境组：切到 IndexTTS 2 之后
+// 别的组的模型集体不可用（那次断言在后端测试里），桌面这边只钉交互。
+func TestEnvGroupSwitcher(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("id:nav-python")
+	app.WaitFor("id:group-indextts2", 5*time.Second)
+
+	// 两组都在，共享环境默认是激活态
+	app.Find("text:共享环境")
+	app.Find("text:IndexTTS 2 专用环境")
+	app.Find(`text:/^python 3\.11 · venv 未建 · C:\/data\/venvs\/indextts2$/`)
+	// 缺解释器的时候要把「为什么要先下载 3.11」写出来
+	app.Find("text:/本机没有 python 3.11/")
+
+	app.Press("id:group-indextts2")
+	app.WaitUntil(5*time.Second, func() bool {
+		return f.seen("POST /api/env/activate venv=indextts2")
+	})
+	// 切完这一组变「已激活」，按钮消失
+	app.WaitFor("text:已激活", 5*time.Second)
+	app.WaitUntil(5*time.Second, func() bool { return app.Query("id:group-shared") != nil })
+
+	app.Press("id:group-shared")
+	app.WaitUntil(5*time.Second, func() bool {
+		return f.seen("POST /api/env/activate venv=")
+	})
+}
+
+// TestEnvGroupsHiddenWhenSingle 只有一个共享环境时不该出现切换器（别让普通用户
+// 看到一个没用的「用这组」）。
+func TestEnvGroupsHiddenWhenSingle(t *testing.T) {
+	f := newFixture(t)
+	f.mu.Lock()
+	f.groups = []map[string]any{{
+		"name": "", "label": "共享环境", "venv_dir": "C:/data/venv",
+		"models": []string{"stub"}, "active": true, "created": true,
+	}}
+	f.mu.Unlock()
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("id:nav-python")
+	app.WaitFor("text:虚拟环境", 5*time.Second)
+	if app.Query("text:环境组") != nil {
+		t.Fatal("只有一组时不该显示环境组切换器")
+	}
+	if app.Query("id:group-indextts2") != nil {
+		t.Fatal("不该渲染不存在的组")
+	}
 }

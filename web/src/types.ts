@@ -131,6 +131,24 @@ export interface EnvStatus {
   base_mismatch: boolean;
   message: string;
   gpu?: GpuInfo;
+  /** 当前激活的环境组（空 = 共享环境） */
+  active_group?: string;
+}
+
+/**
+ * 一组共用一个 venv 的模型。依赖互相打架的模型（IndexTTS 2 要 torch 2.8 +
+ * python 3.11）各占一个组，同一时间只能激活一组。
+ */
+export interface EnvGroup {
+  name: string;
+  label: string;
+  venv_dir: string;
+  python: string;
+  models: string[];
+  active: boolean;
+  created: boolean;
+  note: string;
+  problem: string;
 }
 
 export interface PythonInterpreter {
@@ -158,6 +176,13 @@ export interface PythonReport {
 export interface PythonResponse {
   report: PythonReport;
   env: EnvStatus;
+  groups?: EnvGroup[];
+}
+
+export interface ActivateEnvResponse {
+  ok: boolean;
+  env: EnvStatus;
+  groups: EnvGroup[];
 }
 
 export interface PythonVersionsResponse {

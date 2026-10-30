@@ -27,6 +27,7 @@ type logLine struct {
 type store struct {
 	models    []ModelInfo
 	env       EnvStatus
+	groups    []EnvGroup
 	py        *PythonReport
 	versions  []string
 	logs      []logLine
@@ -312,6 +313,7 @@ func (u *ui) refreshPython(refresh bool) {
 		var res struct {
 			Report PythonReport `json:"report"`
 			Env    EnvStatus    `json:"env"`
+			Groups []EnvGroup   `json:"groups"`
 		}
 		err := u.cl.do(ctx, http.MethodGet, path, nil, &res, 55*time.Second)
 		u.post(func() {
@@ -322,6 +324,7 @@ func (u *ui) refreshPython(refresh bool) {
 			report := res.Report
 			u.st.py = &report
 			u.st.env = res.Env
+			u.st.groups = res.Groups
 		})
 	}()
 }
@@ -797,6 +800,35 @@ func (u *ui) recreateVenv() {
 			return "", err
 		}
 		return "开始重建 venv（会重装依赖），进度见「日志」", nil
+	})
+}
+
+// activateGroup 切换激活的 python 环境组（空 = 共享环境）。
+//
+// 切完之后共享环境里的模型会集体变成「不可用」，所以这里刷一遍模型列表。
+func (u *ui) activateGroup(group string) {
+	label := "共享环境"
+	for _, g := range u.st.groups {
+		if g.Name == group {
+			label = g.Label
+		}
+	}
+	u.action("切到"+label, func(ctx context.Context) (string, error) {
+		payload := map[string]any{"venv": group}
+		var res struct {
+			Env    EnvStatus  `json:"env"`
+			Groups []EnvGroup `json:"groups"`
+		}
+		if err := u.cl.do(ctx, http.MethodPost, "/api/env/activate", payload, &res, 120*time.Second); err != nil {
+			return "", err
+		}
+		u.post(func() {
+			u.st.env = res.Env
+			u.st.groups = res.Groups
+		})
+		u.refreshPython(false)
+		u.refresh()
+		return "已切到" + label + "（其他组的模型暂时不可用）", nil
 	})
 }
 

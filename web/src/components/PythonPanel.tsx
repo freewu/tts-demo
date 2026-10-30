@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
-import type { EnvStatus, PythonReport } from "../types";
+import type { EnvGroup, EnvStatus, PythonReport } from "../types";
 
 interface Props {
   open: boolean;
@@ -24,6 +24,7 @@ function mb(bytes: number): string {
 
 export default function PythonPanel({ open, onClose, env, onChange }: Props) {
   const [report, setReport] = useState<PythonReport | null>(null);
+  const [groups, setGroups] = useState<EnvGroup[]>([]);
   const [versions, setVersions] = useState<string[] | null>(null);
   const [versionError, setVersionError] = useState<string | null>(null);
   const [custom, setCustom] = useState("");
@@ -34,6 +35,7 @@ export default function PythonPanel({ open, onClose, env, onChange }: Props) {
     try {
       const data = await api.python(refresh);
       setReport(data.report);
+      setGroups(data.groups ?? []);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -108,6 +110,51 @@ export default function PythonPanel({ open, onClose, env, onChange }: Props) {
 
         {error && <div className="alert">{error}</div>}
         {busy && <div className="banner">{busy}…（进度见日志面板）</div>}
+
+        {groups.length > 1 && (
+          <section className="drawer-section">
+            <h3>
+              环境组 <span className="muted small">同一时间只能激活一组</span>
+            </h3>
+            <p className="muted small">
+              依赖互相冲突的模型各用一个 venv（比如 IndexTTS 2 要 python 3.11 + torch 2.8）。
+              切到哪一组，别的组的模型就先不可用；切回来不用重装。
+            </p>
+            <div className="list">
+              {groups.map((g) => (
+                <div key={g.name} className={`list-row ${g.active ? "list-row-active" : ""}`}>
+                  <div className="list-main">
+                    <div className="row">
+                      <strong>{g.label}</strong>
+                      {g.active && <span className="chip chip-ok">已激活</span>}
+                      {g.python && <span className="chip">python {g.python}</span>}
+                      <span className="chip">{g.created ? "venv 已建" : "venv 未建"}</span>
+                    </div>
+                    <div className="mono small muted">{g.venv_dir}</div>
+                    {g.note && <div className="small muted">{g.note}</div>}
+                    {g.problem && (
+                      <div className="small" style={{ color: "var(--warn)" }}>
+                        {g.problem}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    className="btn ghost"
+                    disabled={busy !== null || g.active}
+                    onClick={() =>
+                      void run(`切到${g.label}`, async () => {
+                        const res = await api.activateEnv(g.name);
+                        setGroups(res.groups);
+                      })
+                    }
+                  >
+                    {g.active ? "使用中" : "用这组"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         <section className="drawer-section">
           <h3>当前虚拟环境</h3>

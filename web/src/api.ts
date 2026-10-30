@@ -1,4 +1,5 @@
 import type {
+  ActivateEnvResponse,
   AppEvent,
   EnvResponse,
   HistoryResponse,
@@ -107,6 +108,14 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model, prepare }),
     }).then(toJson);
+  },
+  /** 切换激活的环境组（空串 = 共享环境）。 */
+  activateEnv(venv: string): Promise<ActivateEnvResponse> {
+    return fetch(`${BASE}/api/env/activate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ venv }),
+    }).then(toJson<ActivateEnvResponse>);
   },
   python(refresh = false): Promise<PythonResponse> {
     return fetch(`${BASE}/api/python?refresh=${refresh}`).then(toJson<PythonResponse>);
