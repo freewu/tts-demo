@@ -10,7 +10,8 @@
   在线零权重的 `edge-tts`（只在 Windows 上出现）。
 - 每张卡右上角有「官网」按钮，直接跳到模型的项目页 / Hub 页面；模型多了可以按
   「已启用 / 权重就绪 / 还没下完 / 本机不可用 / 可克隆」筛，胶囊上带数量。
-  另外登记了两个「本应用跑不了但值得知道」的模型（`IndexTTS 2` / `Fish Speech S2 Pro`），见「外部模型」。
+  `IndexTTS 2` 走自己的独立 venv（见「独立环境（环境组）」），另外还登记了一个「本应用跑不了但值得知道」的
+  模型 `Fish Speech S2 Pro`（见「外部模型」）。
 
 ```
 ┌─────────────┐   HTTP/SSE   ┌──────────────┐   JSONL stdio   ┌────────────────┐
@@ -154,7 +155,7 @@ just check           # gofmt + go vet + go test + python + 前端 + 桌面壳
 | `your-tts` | `coqui` | Coqui YourTTS，权重走 coqui 官方 GitHub release（无 HF 仓库），**非商用** |
 | `breeze-tts-2` | `breeze` | `BreezeBlue/Breeze-TTS-2`，权重走 HF、推理走官方代码，**必须有 NVIDIA 显卡**（见「关于 BreezeTTS 2」） |
 | `edge-tts` | `edge` | 微软 Edge 在线语音，零权重、需要联网；**只在 Windows 上出现** |
-| `indextts-2` | `external` | `IndexTeam/IndexTTS-2`，情感可控克隆；只登记元数据 + 官方命令，**必须用官方仓库单独跑** |
+| `indextts-2` | `indextts` | `IndexTeam/IndexTTS-2`，情感可控零样本克隆；装在自己的 venv 里（`venv = "indextts2"`），**和共享环境互斥** |
 | `fish-s2-pro` | `external` | `fishaudio/s2-pro`，Dual-AR + 80 语言；**gated 权重 + 只支持 NVIDIA（SGLang）**，只登记元数据 |
 
 克隆音色（参考音频）用清单里的 `clone = true` 打开：`xtts-v2` / `your-tts` / `chattts` /
@@ -168,8 +169,9 @@ just check           # gofmt + go vet + go test + python + 前端 + 桌面壳
   也不会去下那 10 GB 权重（探测走 venv 里的 `torch.cuda.is_available()`，退路是 `nvidia-smi`；
   两条都不可用时算「不确定」，一律放行，不误报）。
 
-`engine = "external"` 的模型（`indextts-2` / `fish-s2-pro`）是本应用**跑不了但值得知道**的模型：
+`engine = "external"` 的模型（`fish-s2-pro`）是本应用**跑不了但值得知道**的模型：
 点「下载」会立刻返回一段说明（为什么不能用共享 venv、官方怎么跑、许可证限制），不会下任何东西。
+`indextts-2` 以前也在这类里，现在有了自己独立的 venv 和引擎，见「独立环境（环境组）」一节。
 
 依赖按 extras 分组安装（`uv pip install -e .[<extra>]`），所以 `just env-model edge-tts`
 只装 `edge-tts`（几 MB、十来秒）。
@@ -296,18 +298,52 @@ language = "Chinese"
   `spk_emb` 字符串粘到音色里（或者给一段 5~10 秒的干净参考 wav）；
 * Qwen3-TTS 默认用 GPU（`bfloat16`），CPU 上退回 `float32`：能跑，但 1.7B 在 CPU 上明显慢，想要快就换 0.6B。
 
-### 外部模型（IndexTTS 2 / Fish Speech S2 Pro）
+### 独立环境（环境组）：IndexTTS 2
 
-这两个模型的清单条目里 `engine = "external"`，含义是：**本应用不下载、不加载、不合成**，
+依赖和共享环境**不可能共存**的模型，清单里用 `venv = "<组名>"` 指到一个独立 venv：
+
+```toml
+[[models]]
+id = "indextts-2"
+engine = "indextts"
+venv = "indextts2"     # 专用环境的目录名，空/不写 = 共享环境
+python = "3.11"        # 这组要的 python 版本（共享环境是 3.12）
+source = "runtime/index-tts"   # 官方源码放哪（相对 $TTS_HOME）
+```
+
+* 共享环境还是 `$TTS_HOME/venv`，专用环境是 `$TTS_HOME/venvs/<组名>`，两边互不覆盖；
+* **同一时间只有一组是激活的**（`$TTS_HOME/config/env.toml` 里的 `active = "indextts2"`），
+  切过去之后别的组的模型在列表里直接显示「不可用」+ 原因（"breeze 用的是「共享环境」，
+  当前激活的是「IndexTTS 2 专用环境」…"），点启用会被拦下；
+* 切回来不用重装：两边的 venv 都留在磁盘上，只换了指针；
+* 界面：「Python 环境」页最上面一块「环境组」，每组显示 python 版本、venv 目录、建没建、
+  缺什么（比如本机没有 python 3.11 就提示先下载一个）；
+* 接口：`POST /api/env/activate {"venv": "indextts2"}`（空串 = 切回共享环境），
+  `GET /api/env` 与 `GET /api/python` 都会带 `groups` 数组。
+
+IndexTTS 2 这条链路完全在应用内：
+
+1. 清单里钉了官方仓库和版本（`options.source_repo` / `source_ref = "v2.0.0"`）；
+   点「下载」先取源码 tarball（`ghfast.top` → `ghproxy.net` → 直连，可用 `TTS_GH_MIRROR` 覆盖），
+   解到 `$TTS_HOME/runtime/index-tts` 并写一个 `.tts-source.json` 标记；手工 `git clone` 到同一路径也认；
+2. 权重走 HF `IndexTeam/IndexTTS-2`（非 gated，22 个文件，扁平布局：`config.yaml` /
+   `gpt.pth` / `s2mel.pth` / `bpe.model` / `wav2vec2bert_stats.pt` / `qwen0.6bemo4-merge/`），
+   直接当 `model_dir` 用，不拼 `checkpoints/`；
+3. 依赖靠官方仓库自己的 `pyproject.toml`（`pip install -e $TTS_HOME/runtime/index-tts`），
+   不写进我们的 extras——否则 torch 2.8 / transformers 4.52 会跟着装进共享环境；
+4. 合成必须有参考音频（它没有内置说话人，全靠零样本克隆），可选 `emo_text` / `emo_audio` / `emo_alpha`；
+   采样率 22050。
+
+### 外部模型（Fish Speech S2 Pro）
+
+`fish-s2-pro` 的清单条目里 `engine = "external"`，含义是：**本应用不下载、不加载、不合成**，
 点「下载 / 启用」会立刻返回一段说明（`options.hint` + `options.docs`），而不是先花几十 GB 流量再报个看不懂的 `ImportError`。
 
 | 模型 | 为什么进不来 | 官方怎么跑 |
 | --- | --- | --- |
-| `IndexTeam/IndexTTS-2` | 要求 `python < 3.12`、`torch==2.8.*`、`transformers==4.52.1`、`numba` / `keras` 钉死版本；装进共享 venv 会把 `breeze`（transformers 4.57.3）和 `coqui` 一起打爆 | `git clone github.com/index-tts/index-tts` → 单独 venv → 权重放 `checkpoints/` → `IndexTTS2(...).infer(...)` |
 | `fishaudio/s2-pro` | 官方推理是 `fish-speech` 仓库里的 **SGLang** 引擎，只吃 NVIDIA + CUDA graph；权重还在 HF 的 **gate** 后面（研究许可、非商用，要登录同意条款） | `git clone github.com/fishaudio/fish-speech` → 按 README 装 SGLang → 设 `HF_TOKEN` 后 `huggingface-cli download fishaudio/s2-pro` |
 
-清单里这两条的 `[models.options] hint` 就是上面「官方怎么跑」的完整命令，改 toml 就能换文案。
-要做成真正能跑，得给它们各配一个独立 venv/独立引擎——那是另一件事，不塞进这里的共享环境。
+清单里这条的 `[models.options] hint` 就是上面「官方怎么跑」的完整命令，改 toml 就能换文案。
 
 ### 克隆音色（参考音频）
 
@@ -434,7 +470,8 @@ wav / mp3 都能放 —— 以前用 `Media.SoundPlayer` 只认 wav，edge-tts �
 | GET | `/api/history?limit=n` | 生成记录（扫产物目录 + sidecar） |
 | DELETE | `/api/history/{file}` | 删一条记录（音频 + sidecar） |
 | POST | `/api/synthesize` | `{model, text, voice?, speed?, ref_audio?, ref_text?}` → 返回 `audio_url` |
-| GET | `/api/env` · POST `/api/env/setup` | 查看 / 准备 Python 环境 |
+| GET | `/api/env` · POST `/api/env/setup` | 查看 / 准备 Python 环境（`groups` 是环境组） |
+| POST | `/api/env/activate` | 切换环境组：`{"venv": "indextts2"}`，空串 = 共享环境 |
 | GET · POST | `/api/voices` | 克隆音色库：列表 / 上传（multipart `file` 或 `{"path": ...}`，非 wav 自动转码） |
 | DELETE | `/api/voices/{id}` | 删一条参考音频 |
 | GET | `/api/hub/{owner}/{repo}` | 探测 HF 仓库（文件、体积、结构提示） |
@@ -476,7 +513,9 @@ tts serve --port 8848
 
 ```
 $TTS_HOME/
-├── venv/                 # 内置 Python 环境
+├── venv/                 # 共享环境的 venv
+├── venvs/<组名>/         # 专用环境（如 venvs/indextts2），同一时间只有一组激活
+├── runtime/index-tts/    # IndexTTS 2 的官方源码（点「下载」自动取，也可以手工 git clone 进来）
 ├── python/               # 从二进制里解包出来的 worker 源码
 ├── models/               # 模型权重（可配 HF_HOME 指向别处）
 │   └── state/<id>/ready.json  # 权重下载完成标记，没有它不许激活
@@ -484,6 +523,7 @@ $TTS_HOME/
 ├── config/layout.json    # 自定义权重目录 / 产物目录（没有就是默认）
 ├── logs/                 # 运行日志，按天一个文件：2026-10-30.log
 ├── voices/               # 克隆音色的参考音频（界面里「克隆音色」上传的就是这里）
+├── config/env.toml       # active = "<组名>"：当前激活的环境组（没这文件就是共享环境）
 └── config/models.toml    # 用户模型清单（可选）
 ```
 
@@ -491,7 +531,9 @@ $TTS_HOME/
 `HF_ENDPOINT`、`HF_HOME`、`HF_HUB_CACHE`、`TTS_HF_OFFLINE`、
 `TTS_PBS_MIRROR`、`TTS_BREEZE_MIRROR`（breeze 引擎拉官方代码的镜像，不设就复用 `TTS_PBS_MIRROR`）、
 `TTS_PBS_TAG`、`GITHUB_TOKEN`、`HF_TOKEN`（下 gated 权重时用）、
-`TTS_NO_PREWARM`（跳过启动时的 Hub 预热探测）。
+`TTS_NO_PREWARM`（跳过启动时的 Hub 预热探测）、
+`TTS_GH_MIRROR`（源码 tarball 的镜像前缀，逗号分隔，如 `https://ghfast.top/`）、
+`TTS_INDEXTTS_SRC`（IndexTTS 2 官方源码目录，覆盖清单里的 `source`）。
 
 日志除了推到界面（日志页 / SSE）之外，还会同步落到 `$TTS_HOME/logs/yyyy-mm-dd.log`：
 一行一条，`时间  级别  来源  内容`，跨天自动换文件，出问题直接把当天那个文件发出去就行。
@@ -504,7 +546,8 @@ $TTS_HOME/
 | 位置 | 说明 |
 | --- | --- |
 | `$TTS_HOME/pythons/<版本>/` | 应用下载的 CPython（python-build-standalone `install_only`），一个版本一个目录 |
-| `$TTS_HOME/venv/` | worker 的虚拟环境，基础解释器由下面的选择决定 |
+| `$TTS_HOME/venv/` | worker 的虚拟环境（共享环境），基础解释器由下面的选择决定 |
+| `$TTS_HOME/venvs/<组名>/` | 专用环境的 venv（`venv = "<组名>"` 的模型），各自记录 `.tts-base.txt` |
 | `$TTS_HOME/config/python.toml` | `base = "..."`，留空表示自动探测系统 python |
 
 - **自动探测**：PATH 里的 `python3` / `python`、Windows 的 `py -3` 与
@@ -601,8 +644,10 @@ Toast（`Position: Fixed`，不占布局，可手动关）。
 
 - `BreezeTTS-2` 既没 remote code，transformers 也没有 `breeze` 架构，所以单独写了 `breeze` 引擎
   （自动拉官方 `breeze-tts` 代码）；**没有 CUDA 时直接拒绝**（连权重都不下），要硬试得开 `allow_cpu`。
-- `IndexTTS 2` / `Fish Speech S2 Pro` 只用 `external` 引擎登记元数据：本应用不下载也不运行，
-  点按钮只会给出官方跑法与限制（IndexTTS 要 python < 3.12，Fish 是 gated + 只支持 SGLang/NVIDIA）。
+- `Fish Speech S2 Pro` 只用 `external` 引擎登记元数据：本应用不下载也不运行，
+  点按钮只会给出官方跑法与限制（gated 权重 + 只支持 SGLang/NVIDIA）。
+- `IndexTTS 2` 跑在自己的 venv 里，激活它之后共享环境的模型会**集体不可用**（依赖互斥，切回来即恢复）；
+  它的 torch 2.8 / python 3.11 不会装进共享环境。
 - `edge-tts` 带 `platforms = ["windows"]`：非 Windows 平台连模型列表里都不会出现。
 - `hf` extras 会拉起 `torch`，首次安装体积较大（建议先 `just env-model edge-tts` 验证链路，它零权重）。
 - 中文表格在等宽终端里可能对不齐（CJK 宽度问题），不影响功能。

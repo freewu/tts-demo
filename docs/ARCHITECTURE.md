@@ -19,13 +19,14 @@ tts-server (Go, net/http)
 
 | 包 | 职责 |
 | --- | --- |
-| `internal/core` | 门面：`Models` / `Prepare` / `Activate` / `Deactivate` / `Synthesize` / `Info` / `ListVoices`·`SaveVoice`·`ImportVoice`·`DeleteVoice`；权重状态与进度聚合 |
+| `internal/core` | 门面：`Models` / `Prepare` / `Activate` / `Deactivate` / `Synthesize` / `Info` / `ListVoices`·`SaveVoice`·`ImportVoice`·`DeleteVoice` / `EnvGroups`·`SetActiveEnvGroup`；权重状态与进度聚合 |
 | `internal/api` | 路由（Go 1.22 `ServeMux` 的 `GET /api/models/{id}` 模式）、SSE、静态文件与 SPA 回退、错误码映射 |
 | `internal/models` | 解析 `models.toml`，多来源合并，`ModelSpec` / `Voice`（含 `platforms` 过滤） |
 | `internal/gpu` | CUDA 探测（venv `torch.cuda.is_available()` → `nvidia-smi` 兜底，90s 缓存），`requires_gpu` 的模型据此判定「本机不可用」 |
-| `internal/paths` | 运行时目录布局（`TTS_HOME`、venv、模型缓存、产物、日志、参考音频库） |
+| `internal/paths` | 运行时目录布局（`TTS_HOME`、`venv`、`venvs/<组>`、模型缓存、产物、日志、参考音频库） |
 | `internal/voices` | 克隆音色的参考音频库（`<root>/voices`）：内容寻址保存（`clone-<sha1前12位>`）、导入本机文件、挡目录穿越的 `Resolve`、wav 时长解析、32 MiB 上限 |
 | `internal/pyenv` | venv 创建（uv 优先）、`pip install -e .[extras]`、模块探测、worker 启动命令与环境变量 |
+| `internal/source` | 按版本拉官方源码 tarball（镜像 → 直连，解到 `.tmp` 再 rename，写 `.tts-source.json` 标记），手工 clone 的目录直接沿用 |
 | `internal/pythons` | 应用内下载 / 托管的 CPython（python-build-standalone），解释器探测与选择 |
 | `internal/worker` | 子进程生命周期、JSONL 收发、pending 请求表、日志转发 |
 | `internal/hub` | HF Hub 元数据探测（`/api/models/{repo}?blobs=true`），官方站 → 镜像回退 |
@@ -136,6 +137,32 @@ desktop: 粘贴绝对路径 + 导入      ┴→ POST /api/voices ─→ core.Sa
 - 各引擎用法：`coqui` → `speaker_wav`；`chattts` → `sample_audio_speaker()`；
   `qwen-tts` → `generate_voice_clone`；`breeze` → request 的 `ref_audio_path`+`ref_text`（必须成对）。
 
+## 环境组（共享环境 / 专用 venv）
+
+依赖钉得互相打架的模型（IndexTTS 2 要 `python < 3.12` + `torch==2.8.*` + `transformers==4.52.1`，
+`breeze` 要 `torch==2.9.1` + `transformers==4.57.3`）不可能共用一个 venv，所以按「组」隔离：
+
+| 概念 | 实现 |
+| --- | --- |
+| 组的定义 | `ModelSpec.Venv`（空 = 共享环境），组名就是目录名；组展示名取该组第一个模型的 `Name` + 「专用环境」 |
+| 共享环境 | `$TTS_HOME/venv`，`pyenv.Env` 老路径，一切照旧 |
+| 专用环境 | `$TTS_HOME/venvs/<组名>`，基础解释器按 `ModelSpec.Python` 挑（`3.11` → 有就用，没有就报 `Problem`），并各自记 `.tts-base.txt` |
+| 激活 | `$TTS_HOME/config/env.toml` 的 `active = "<组名>"`；`Core.SetActiveEnvGroup` 先 `DeactivateAll()`，再换指针，需要时 `ensureGroupVenv` |
+| 互斥 | `Core.blockedByVenv(spec)` 在 `checkUsable` / `Models` 的 `Usable`+`BlockedReason` / `SetupEnv` 三处统一拦，文案说清「当前激活的是哪个组、去哪切」 |
+| 切换 | `POST /api/env/activate {"venv": ""}`（空串回共享环境）；`GET /api/env` 与 `GET /api/python` 都带 `groups` |
+
+要点：
+
+- 两边的 venv 都留在磁盘上，切回来**不重装**；切换失败（比如本机没 python 3.11）也算切成功了，
+  只把问题挂在 `EnvGroup.Problem` 上一直提示；
+- `ensureGroupVenv` 失败只 `Warn`；不为了一个环境把整个切换回滚；
+- 未激活的组用 `pyenv.TerseStatus`（只看 venv python 在不在，不启 python 进程），
+  `Models` 里按组缓存状态各算一次；
+- `Core.GPU(false)` 在 `Models` 里提到循环外只探一次（原来每个模型一次，9 个模型 ~1s）；
+- 持 `envMu` 时不能调 `envFor`（它会再拿锁 → 死锁），`SetActiveEnvGroup` 里内联创建句柄；
+- IndexTTS 的依赖靠官方仓库自己的 `pyproject.toml`：`pyenv.Install(bus, extras, sources...)`
+  会对每组源码目录再跑一次 `pip install -e <dir>`，我们的 extras 里**不**声明它的 torch。
+
 ## 引擎抽象（python/tts_worker/engines）
 
 - `edge`：`edge-tts`，在线合成，零权重。
@@ -162,7 +189,13 @@ desktop: 粘贴绝对路径 + 导入      ┴→ POST /api/voices ─→ core.Sa
   按仓库名判变体：`-VoiceDesign` → `generate_voice_design(text, instruct)`、
   `-CustomVoice` → `generate_custom_voice(text, speaker)`、`-Base` → `generate_voice_clone(text, ref_audio, ref_text)`；
   `device_map` 自动（cuda → mps → cpu），dtype 自动（GPU bf16 / CPU float32）。
-- `external`：占位引擎，只服务清单里 `engine = "external"` 的两条（IndexTTS 2 / Fish Speech S2 Pro）。
+- `indextts`：IndexTTS 2。源码来自 `$TTS_HOME/runtime/index-tts`（`internal/source` 下的，或手工 `git clone`），
+  `sys.path.insert` 之后 `from indextts.infer_v2 import IndexTTS2`；权重是 HF 的扁平布局
+  （`config.yaml` / `gpt.pth` / `s2mel.pth` / `bpe.model` / `wav2vec2bert_stats.pt` / `qwen0.6bemo4-merge/`），
+  直接当 `model_dir`。`_layout_problems()` 逐项报缺文件 / 空文件 / Git LFS 指针（<10 KiB 的 `.pth`）；
+  必须给参考音频（零样本克隆），可选 `emo_text` / `emo_audio` / `emo_alpha`；采样率 22050。
+  **它跑在专用 venv 里**，见「环境组」。
+- `external`：占位引擎，服务清单里 `engine = "external"` 的条目（Fish Speech S2 Pro）。
   `prefetch()` / `load()` / `synthesize()` 一律抛 `EngineError`，把 `options.hint` + `options.docs`
   原样带给用户——这些模型必须用官方仓库单独跑，塞进共享 venv 会互相打爆依赖。
 
@@ -176,6 +209,8 @@ desktop: 粘贴绝对路径 + 导入      ┴→ POST /api/voices ─→ core.Sa
   点标题展开 tags / 权重 / Hub；模型栏宽度给到 520px 且 `min-width: 0`，长文本折行而不是被裁掉。
   状态点、权重进度条（`weights.percent` / 单文件行）、Hub 探测结果、动作按钮
   （权重没就绪时「启用」压根不渲染，「下载」按状态显示下载 / 下载中… / 继续下载）。
+- 「Python 环境」页最上面是「环境组」切换器（`groups.length > 1` 才出现）：每组显示
+  python 版本 / venv 目录 / 建没建 / `note` / `problem`，激活中的那组只有「已激活」胶囊。
 - 桌面壳的模型卡同理（`desktop/page_models.go`）：`store.expanded[id]` 记展开状态，默认全收起，
   点标题或「详情」切换；`testID` 跟着状态走（`expand-<id>` / `collapse-<id>`），测试才好断言。
 - `SynthPanel.tsx`：已启用模型下拉、音色、语速，合成结果用 `<audio>` 播放 `/audio/{file}`；
@@ -198,7 +233,7 @@ desktop: 粘贴绝对路径 + 导入      ┴→ POST /api/voices ─→ core.Sa
 
 | 命令 | 覆盖 |
 | --- | --- |
-| `go test ./...` | 后端：清单合并 / 目录布局 / 权重门禁 / 事件去重 / Hub 解析与回退 / API 路由与错误码 / SSE / 参考音频库（内容寻址、目录穿越、wav 时长） |
-| `just py-test` | python worker：下载进度聚合、当前文件名、音频往返、克隆参考音频的解析与分派 |
-| `just desktop-check` | 桌面壳：gofmt + go vet + nsgotest 无头 UI 测试（含克隆区：只在 `clone = true` 的模型上出现、选克隆音色时请求不带 `voice`、粘贴路径导入 / 删除） |
+| `go test ./...` | 后端：清单合并 / 目录布局 / 权重门禁 / 事件去重 / Hub 解析与回退 / API 路由与错误码 / SSE / 参考音频库（内容寻址、目录穿越、wav 时长）/ 源码拉取（镜像回退、截断归档、目录穿越）/ 环境组互斥与激活持久化 |
+| `just py-test` | python worker：下载进度聚合、当前文件名、音频往返、克隆参考音频的解析与分派、IndexTTS 的源码定位与权重布局（缺文件 / 空文件 / LFS 指针） |
+| `just desktop-check` | 桌面壳：gofmt + go vet + nsgotest 无头 UI 测试（含克隆区：只在 `clone = true` 的模型上出现、选克隆音色时请求不带 `voice`、粘贴路径导入 / 删除；环境组切换器只在多组时出现、点了会 `POST /api/env/activate`） |
 | `just web-check` | 前端 `tsc --noEmit` |
