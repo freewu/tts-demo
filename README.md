@@ -353,6 +353,10 @@ IndexTTS 2 这条链路完全在应用内：
 * 上传方式：web 端点「上传参考音频」直接传文件（`POST /api/voices`，multipart 字段名 `file`）；
   桌面壳点「选择音频文件…」弹系统文件选择框（`comdlg32!GetOpenFileNameW`），选完自动导入；
   也可以把完整路径粘进输入框点「导入路径」（同一个接口，`application/json {"path": "D:/ref.wav"}`）；
+  过滤串必须自己拼 UTF-16（`名字\0模式\0…\0\0`）：`syscall.UTF16PtrFromString` 遇到中间的 NUL
+  直接返回 `EINVAL`，把它转成指针会变成「点了没反应、不弹窗」；对话框在锁住的 OS 线程上弹
+  （`runtime.LockOSThread` + `CoInitializeEx(STA)`），`CommDlgExtendedError` 非 0 时不再当取消，
+  会明确报错；
 * **不是 wav 会先转成 wav**：手机录音的 m4a、网上下的 mp3 都直接选，服务端转成
   16bit PCM 单声道 wav 再入库（解码器排队：`soundfile` → 标准库 `wave` → 系统 `ffmpeg`，
   三个都没有就明确报错）。转换过程打进「日志」页，状态栏显示「正在导入参考音频…」；
