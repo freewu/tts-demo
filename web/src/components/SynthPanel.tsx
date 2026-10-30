@@ -212,7 +212,7 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
             <input
               ref={fileInput}
               type="file"
-              accept=".wav,.flac,.mp3,.ogg,.m4a,audio/*"
+              accept=".wav,.mp3,.m4a,.flac,.ogg,.oga,.opus,.aac,.wma,.aiff,.aif,.amr,audio/*"
               style={{ display: "none" }}
               onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -223,9 +223,10 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
               className="btn"
               onClick={() => fileInput.current?.click()}
               disabled={uploading}
-              title="上传一段 3~15 秒、干净无背景音的 wav"
+              title="上传一段 3~15 秒、干净无背景音的录音（不是 wav 会自动转成 wav）"
             >
-              {uploading ? "上传中…" : "上传参考音频"}
+              {uploading ? "处理中…" : "上传参考音频"}
+
             </button>
             {refAudio && (
               <button className="btn danger" onClick={() => void removeClone(refAudio)}>

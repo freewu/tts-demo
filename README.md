@@ -315,10 +315,14 @@ language = "Chinese"
 
 * 存放位置：`<data dir>/voices/`（`GET /api/voices` 会连目录一起返回）；
 * 上传方式：web 端点「上传参考音频」直接传文件（`POST /api/voices`，multipart 字段名 `file`）；
-  桌面壳没有音频文件选择器（NSGo 的 picker 只处理图片），改成「粘贴完整路径 + 导入」
-  （同一个接口，`application/json {"path": "D:/ref.wav"}`），也可以自己把 wav 丢进 `voices/` 目录；
+  桌面壳点「选择音频文件…」弹系统文件选择框（`comdlg32!GetOpenFileNameW`），选完自动导入；
+  也可以把完整路径粘进输入框点「导入路径」（同一个接口，`application/json {"path": "D:/ref.wav"}`）；
+* **不是 wav 会先转成 wav**：手机录音的 m4a、网上下的 mp3 都直接选，服务端转成
+  16bit PCM 单声道 wav 再入库（解码器排队：`soundfile` → 标准库 `wave` → 系统 `ffmpeg`，
+  三个都没有就明确报错）。转换过程打进「日志」页，状态栏显示「正在导入参考音频…」；
+  命令行同样可用：`python -m tts_worker convert --in ref.m4a --out ref.wav`；
 * 内容寻址：文件名是 `clone-<sha1 前 12 位>.<ext>`，同样内容重复上传不会产生第二份；
-  上限 32 MiB，支持 `.wav/.flac/.mp3/.ogg/.m4a`；
+  上限 32 MiB，可转的格式包括 `.wav/.mp3/.m4a/.flac/.ogg/.opus/.aac/.wma/.aiff/.amr`；
 * 合成时前端只传 `ref_audio = <文件名>`（可选 `ref_text`），`core` 负责换成绝对路径塞进
   worker 的 `extra`，前端拿不到也传不了任意路径（`Resolve()` 会挡掉目录穿越）；
 * 哪些模型能用由清单的 `clone = true` 决定，给不支持克隆的模型传 `ref_audio` 会被 400 拒绝
@@ -431,7 +435,7 @@ wav / mp3 都能放 —— 以前用 `Media.SoundPlayer` 只认 wav，edge-tts �
 | DELETE | `/api/history/{file}` | 删一条记录（音频 + sidecar） |
 | POST | `/api/synthesize` | `{model, text, voice?, speed?, ref_audio?, ref_text?}` → 返回 `audio_url` |
 | GET | `/api/env` · POST `/api/env/setup` | 查看 / 准备 Python 环境 |
-| GET · POST | `/api/voices` | 克隆音色库：列表 / 上传（multipart `file` 或 `{"path": ...}`） |
+| GET · POST | `/api/voices` | 克隆音色库：列表 / 上传（multipart `file` 或 `{"path": ...}`，非 wav 自动转码） |
 | DELETE | `/api/voices/{id}` | 删一条参考音频 |
 | GET | `/api/hub/{owner}/{repo}` | 探测 HF 仓库（文件、体积、结构提示） |
 | GET | `/api/logs` · `/api/events` | 历史日志 / SSE 实时事件 |
