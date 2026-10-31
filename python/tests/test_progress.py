@@ -15,14 +15,18 @@ from tts_worker import hub_utils, protocol  # noqa: E402
 
 
 class FakeBar:
-    """够用的 tqdm 替身：desc / n / total（可带 _tts_file）。"""
+    """够用的 tqdm 替身：desc / n / total（可带 _tts_file / _tts_done / _tts_desc）。"""
 
-    def __init__(self, desc="", total=0, n=0, file=""):
+    def __init__(self, desc="", total=0, n=0, file="", tts_done=None, tts_desc=""):
         self.desc = desc
         self.total = total
         self.n = n
         if file:
             self._tts_file = file
+        if tts_done is not None:
+            self._tts_done = tts_done
+        if tts_desc:
+            self._tts_desc = tts_desc
 
 
 class ProgressTest(unittest.TestCase):
@@ -99,6 +103,66 @@ class ProgressTest(unittest.TestCase):
         p.expect("a.bin", 300)
         p.expect("b.bin", 700)
         self.assertEqual(p.snapshot()["total"], 1000)
+
+    def test_parallel_bars_are_summed(self):
+        # 并行下载时同时有好几条 bar：总字节数是它们之和，
+        # 「当前文件」显示尾巴最长的那个（体积最大），不要一秒换一个名字。
+        p = hub_utils._Progress(total_bytes=2000, files_total=4, interval=0)
+        p.tick(FakeBar(total=900, n=300, file="big.safetensors"))
+        p.tick(FakeBar(total=100, n=50, file="config.json"))
+        snap = p.snapshot()
+        self.assertEqual(snap["done"], 350)
+        self.assertEqual(snap["files_active"], 2)
+        self.assertEqual(snap["file"], "big.safetensors")
+        self.assertEqual(snap["file_done"], 300)
+        self.assertEqual(snap["file_total"], 900)
+        self.assertEqual(snap["files_total"], 4)
+        self.assertIn("2 个文件并行", self.downloads()[-1]["message"])
+
+    def test_parallel_done_not_double_counted_on_close(self):
+        p = hub_utils._Progress(total_bytes=1000, files_total=2, interval=0)
+        first = FakeBar(total=400, n=400, file="a.bin")
+        second = FakeBar(total=600, n=100, file="b.bin")
+        p.tick(first)
+        p.tick(second)
+        p.close(first)
+        self.assertEqual(p.snapshot()["done"], 500)
+        # 第二个下完再关：已关掉的条按最大值计入，不会重复也不会丢
+        second.n = 600
+        p.tick(second)
+        p.close(second)
+        snap = p.snapshot()
+        self.assertEqual(snap["done"], 1000)
+        self.assertEqual(snap["files_done"], 2)
+        self.assertEqual(snap["files_active"], 0)
+
+    def test_disabled_bar_counts_with_own_counter(self):
+        # stderr 不是 tty 时 tqdm 会 disable 自己，连 n 都不再加，desc 也不存；
+        # 进度只能靠我们的子类记的 _tts_done / _tts_desc。
+        p = hub_utils._Progress(total_bytes=100, files_total=1, interval=0)
+        bar = FakeBar(total=100, n=0, tts_done=60, tts_desc="model.pth: ")
+        p.tick(bar)
+        snap = p.snapshot()
+        self.assertEqual(snap["done"], 60)
+        self.assertEqual(snap["file"], "model.pth")
+        self.assertEqual(snap["file_done"], 60)
+
+    def test_bar_done_prefers_own_counter(self):
+        self.assertEqual(hub_utils._bar_done(FakeBar(n=10, tts_done=42)), 42)
+        self.assertEqual(hub_utils._bar_done(FakeBar(n=10)), 10)
+        self.assertEqual(hub_utils._bar_done(FakeBar(n=0, tts_done=-5)), 0)
+        self.assertEqual(hub_utils._bar_done(object()), 0)
+
+    def test_totals_accumulate_when_api_has_no_sizes(self):
+        # 仓库没给文件体积时，总量按每条 bar 自己看到的 total 累加，
+        # 不能拿其中一条的 total 当仓库总量（并行时同时有好几条）。
+        p = hub_utils._Progress(total_bytes=0, files_total=0, interval=0)
+        p.tick(FakeBar(total=300, n=300, file="a.bin"))
+        p.tick(FakeBar(total=700, n=0, file="b.bin"))
+        snap = p.snapshot()
+        self.assertEqual(snap["total"], 1000)
+        self.assertEqual(snap["done"], 300)
+        self.assertEqual(snap["percent"], 30.0)
 
 
 class AudioTest(unittest.TestCase):

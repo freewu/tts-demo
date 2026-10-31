@@ -89,9 +89,12 @@ class CodeDirTest(unittest.TestCase):
         self.assertEqual(breeze.code_dir_of(cfg), os.path.abspath(os.path.expanduser("~/breeze-tts")))
 
     def test_default_code_dir_sits_next_to_cache(self):
-        cfg = _cfg(cache_dir=os.path.join("/tmp", "root", "cache", "hf"))
+        cache = os.path.join("/tmp", "root", "cache", "hf")
+        cfg = _cfg(cache_dir=cache)
+        # 期望值也跟着 abspath 走：Windows 上 "/tmp/..." 会被补成 "E:\\tmp\\..."
         self.assertEqual(
-            breeze.code_dir_of(cfg), os.path.join("/tmp", "root", "cache", "breeze-tts")
+            breeze.code_dir_of(cfg),
+            os.path.join(os.path.dirname(os.path.abspath(cache)), "breeze-tts"),
         )
 
     def test_has_code(self):

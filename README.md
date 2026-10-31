@@ -437,6 +437,16 @@ Go 侧聚合成 `/api/models` 里每个模型的 `weights` 字段，三端（Web
 换成内部聚合条（`desc` 只剩 "Downloading bytes"），文件名就丢了；所以 `hub_utils.snapshot()`
 改成逐个文件走 `hf_hub_download()`，把真文件名挂到进度条上——`.incomplete` 续传照旧。
 
+**多个文件并行下**（默认 4 路）：先下体积最大的文件（尾巴由它决定），下载中进度行的
+done 是各文件之和，「当前文件」固定显示体积最大那条，不会一秒换一个名字；同时下超过 1 个文件时
+消息里会补一句 `2 个文件并行`。并发数优先级是清单里的 `max_workers` > 环境变量
+`TTS_DOWNLOAD_WORKERS` > 默认 4（上限 8）。
+
+> `huggingface_hub` 0.3x 的 `hf_hub_download()` 已经不吃 `tqdm_class=` 了，而且 worker 的 stderr
+> 是管道、tqdm 会把自己 disable（连 `n` 都不累加）。所以进度是靠临时替换
+> `huggingface_hub.utils.tqdm.tqdm` + 子类自己记字节实现的，下完就换回去；日志里不会再有
+> 「当前 huggingface_hub 不支持进度回调，改为无进度下载」。
+
 **权重没下完不能激活**。激活只做「加载」，不再偷偷触发下载：
 
 - `weights.state`：`missing`（没开始）· `downloading`（进行中）· `partial`（下了一半）· `ready`（可以激活）。
@@ -573,7 +583,8 @@ $TTS_HOME/
 `TTS_PBS_TAG`、`GITHUB_TOKEN`、`HF_TOKEN`（下 gated 权重时用）、
 `TTS_NO_PREWARM`（跳过启动时的 Hub 预热探测）、
 `TTS_GH_MIRROR`（源码 tarball 的镜像前缀，逗号分隔，如 `https://ghfast.top/`）、
-`TTS_INDEXTTS_SRC`（IndexTTS 2 官方源码目录，覆盖清单里的 `source`）。
+`TTS_INDEXTTS_SRC`（IndexTTS 2 官方源码目录，覆盖清单里的 `source`）、
+`TTS_DOWNLOAD_WORKERS`（权重并行下载的文件数，默认 4，上限 8；清单里的 `max_workers` 优先）。
 
 日志除了推到界面（日志页 / SSE）之外，还会同步落到 `$TTS_HOME/logs/yyyy-mm-dd.log`：
 一行一条，`时间  级别  来源  内容`，跨天自动换文件，出问题直接把当天那个文件发出去就行。
@@ -692,7 +703,8 @@ Toast（`Position: Fixed`，不占布局，可手动关）。
 - `hf` extras 会拉起 `torch`，首次安装体积较大（建议先 `just env-model edge-tts` 验证链路，它零权重）。
 - 中文表格在等宽终端里可能对不齐（CJK 宽度问题），不影响功能。
 - 主动取消下载还没有实现：中途关掉应用，下次「继续下载」会从 `.incomplete` 断点续传。
-- 单文件下载是一路串行的（为了把文件名/单文件进度报准）；大仓库的多文件并行暂未使用。
+- 并行下载碰到镜像限流（429 / 连接重置）时，报错里会写清是哪个文件失败，把并发调小（清单里写
+  `max_workers`，或设 `TTS_DOWNLOAD_WORKERS=1`）再点「继续下载」即可，已下完的文件不会重下。
 - `YourTTS` 的权重是 CC BY-NC-ND 4.0，请勿商用。
 - 桌面壳需要 Go 1.25+；首次 `just desktop` 会下载 NSGo 依赖（`purego` 等，几 MB）。
 - 桌面壳的试听：Windows 走 MCI（winmm，wav / mp3 / flac 都能放），macOS `afplay`，Linux `paplay` / `aplay` / `ffplay`。

@@ -64,14 +64,15 @@ class SourceDirTest(unittest.TestCase):
     def test_env_var_wins(self):
         eng = indextts.IndexTTSEngine(_cfg(source_dir="/from/options"))
         with mock.patch.dict(os.environ, {"TTS_INDEXTTS_SRC": "/from/env"}, clear=False):
-            self.assertEqual(eng.source_dir(), "/from/env")
+            # 返回值是 abspath：Windows 上 "/from/env" 会补成 "E:\\from\\env"
+            self.assertEqual(eng.source_dir(), os.path.abspath("/from/env"))
 
     def test_option_then_tts_home(self):
         eng = indextts.IndexTTSEngine(_cfg(source_dir="/from/options"))
         env = {k: v for k, v in os.environ.items() if k != "TTS_INDEXTTS_SRC"}
         env.pop("TTS_HOME", None)
         with mock.patch.dict(os.environ, env, clear=True):
-            self.assertEqual(eng.source_dir(), "/from/options")
+            self.assertEqual(eng.source_dir(), os.path.abspath("/from/options"))
 
         eng = indextts.IndexTTSEngine(_cfg())
         with mock.patch.dict(os.environ, {"TTS_HOME": "/data"}, clear=False):
