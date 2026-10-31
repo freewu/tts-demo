@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/oneo-me/nsgo/base"
@@ -299,10 +300,10 @@ func (u *ui) cloneChips() core.Node {
 						Selected: picked,
 						OnPress: func(core.PressEvent) {
 							if picked() {
-								u.refAudio.Set("")
+								u.pickRef("")
 								return
 							}
-							u.refAudio.Set(item().ID)
+							u.pickRef(item().ID)
 						},
 						StyleFunc: func() core.Style {
 							p := u.pal()
@@ -325,6 +326,40 @@ func (u *ui) cloneChips() core.Node {
 							StyleFunc: func() core.Style {
 								c := u.pal().TextMuted
 								if picked() {
+									c = u.pal().Accent
+								}
+								return core.Style{FontSize: 12, Color: c}
+							},
+						}},
+					},
+					base.Button{
+						TestID:  "clone-play-" + item().ID,
+						OnPress: func(core.PressEvent) { u.playVoice(item().ID) },
+						StyleFunc: func() core.Style {
+							playing := u.data().playing == filepath.Join(u.data().cloneAt, item().ID)
+							style := core.Style{
+								Padding:      core.Symmetric(4, 7),
+								CornerRadius: 7,
+								BorderWidth:  1,
+								BorderColor:  u.pal().Border,
+								Hover:        &core.Style{Background: u.pal().SurfaceHover},
+							}
+							if playing {
+								style.BorderColor = u.pal().Accent
+								style.Background = u.pal().Accent.Faded(0.14)
+							}
+							return style
+						},
+						Children: []core.Node{core.Text{
+							ContentFunc: func() string {
+								if u.data().playing == filepath.Join(u.data().cloneAt, item().ID) {
+									return "■"
+								}
+								return "▶"
+							},
+							StyleFunc: func() core.Style {
+								c := u.pal().TextMuted
+								if u.data().playing == filepath.Join(u.data().cloneAt, item().ID) {
 									c = u.pal().Accent
 								}
 								return core.Style{FontSize: 12, Color: c}
@@ -440,13 +475,25 @@ func (u *ui) synthForm() core.Node {
 						core.View{Style: core.Style{FlexGrow: 1}},
 						u.button(fixed("不用克隆"), buttonQuiet, func() bool {
 							return u.refAudio.Get() == ""
-						}, func() { u.refAudio.Set(""); u.refText.Set("") }, "clone-clear"),
+						}, func() { u.stopVoice(); u.pickRef("") }, "clone-clear"),
 					),
 					u.cloneChips(),
 					row(6,
 						core.View{
 							Style:    core.Style{FlexGrow: 1},
 							Children: []core.Node{u.input(u.clonePath, "音频文件的完整路径（例如 D:/ref.wav），或点右边的「选择音频文件…」", false, 0, "clone-path")},
+						},
+						// 录音只有 Windows 壳实现（MCI 的 waveaudio），别的平台不露出
+						core.Show{
+							When: audioSupported,
+							Then: func(*core.Scope) core.Node {
+								return u.button(func() string {
+									if isRecording() {
+										return "■ 停止录音" + u.recClock()
+									}
+									return "● 录制声音"
+								}, buttonRec, nil, u.recordToggle, "clone-record")
+							},
 						},
 						u.button(func() string {
 							if u.picking.Get() {
@@ -468,7 +515,7 @@ func (u *ui) synthForm() core.Node {
 					core.Show{
 						When: func() bool { return u.refAudio.Get() != "" },
 						Then: func(*core.Scope) core.Node {
-							return u.input(u.refText, "参考文本（这段音频说的是什么；Breeze / Qwen3-TTS 克隆必填）", false, 0)
+							return u.input(u.refText, "参考文本（这段音频说的是什么；Breeze / Qwen3-TTS 克隆必填）", false, 0, "clone-ref-text")
 						},
 					},
 					u.muted(func() string {

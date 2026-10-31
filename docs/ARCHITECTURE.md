@@ -152,13 +152,21 @@ worker 实时进度 (progress:download)  ─┼→ WeightsStatus ─→ /api/mod
 ```
 web: <input type=file>            ┐  multipart 字段 file
 desktop: 粘贴绝对路径 + 导入      ┴→ POST /api/voices ─→ core.SaveVoice / ImportVoice
-                                                          └→ voices.Store（内容寻址 clone-<sha1前12位>.<ext>）
+desktop: ● 录制声音（MCI 录音）   ┘                       └→ voices.Store（内容寻址 clone-<sha1前12位>.<ext>）
+试听：GET /api/voices/{id}/audio ─→ voices.Resolve → http.ServeFile（带 Range）
 合成：{ref_audio: "<库里的文件名>", ref_text?: "..."}
       └→ core.synthExtra（`clone = true` 才放行）→ voices.Resolve 换成绝对路径
          └→ worker synthesize 的 `extra.ref_audio` / `extra.ref_text`
             └→ Engine.reference(extra) → 各引擎各自用掉
 ```
 
+- 录音和试听都在桌面壳里用 Windows 的 MCI（`winmm`）：录音固定 24kHz/16bit/单声道
+  （`open new type waveaudio` + `set ...` + `record` + `save`），录完的临时 wav 走和
+  「导入路径」同一条 `POST /api/voices` 入库，入库后删掉临时文件；试听和合成产物共用
+  一个 MCI 别名，所以先 `close` 再 `open`（按钮的 ▶/■ 由 `audio.go` 里记的路径驱动）。
+  测试用 `TTS_NO_RECORD=1` 换成假录音（写一段 1 秒静音 wav），不然跑测试会真占麦克风。
+- 参考文本在桌面壳里按取样 id 各记一份（`store.refTexts`）：切取样不串文本——
+  文本配错音色，克隆出来的就不是那个人的声音了。
 - 清单里 `clone = true` 才露出上传区 / 才接受 `ref_audio`；参数校验放在 `core.Synthesize`
   的**激活之前**——不能克隆的模型不该为了报错去下 10 GB 权重。
 - `Engine.reference()`（`base.py`）是唯一的解析入口：没给路径 → `(None, ref_text)`；

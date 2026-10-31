@@ -27,3 +27,9 @@ func playPath(path string) error {
 	}
 	return errors.New("系统里没有 paplay / aplay / ffplay，无法播放")
 }
+
+// stopPath 在非 Windows 上做不到（playPath 起的是独立进程，不归我们管）。
+func stopPath() {}
+
+// playbackMode 非 Windows 上不知道外面播放器的状态。
+func playbackMode() (string, error) { return "", errNoAudio }

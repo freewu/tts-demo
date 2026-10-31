@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -49,6 +50,15 @@ type store struct {
 	// clones 是克隆音色的参考音频库（<root>/voices）。
 	clones  []VoiceFile
 	cloneAt string
+	// playing 是正在试听的参考音频绝对路径（空 = 没在放）。
+	playing string
+	// recStarted 是本次录音的开始时间（毫秒时间戳，0 = 没在录）；
+	// recElapsed 是「已录了多久」，跟 jobElapsed 一样靠 post 当心跳才不会冻住。
+	recStarted uint64
+	recElapsed uint64
+	// refTexts 记每条参考音频各自填过的参考文本：切来切去不会把 A 的文本
+	// 带到 B 上（文本配错了，克隆出来的就不是 B 那个人的声音了）。
+	refTexts map[string]string
 	// expanded 记哪些模型卡展开了详情：默认全部收起，只露前三行。
 	expanded map[string]bool
 	// toastAt 是最近一条提示的时间：右下角的弹窗到点自己消失。
@@ -107,7 +117,7 @@ func newUI(cx *core.Scope) *ui {
 		cx:    cx,
 		ctx:   cx.Context(),
 		cl:    newClient(apiBase()),
-		st:    &store{status: "正在启动…"},
+		st:    &store{status: "正在启动…", refTexts: map[string]string{}},
 		rev:   core.NewSignal(cx, 0),
 		page:  core.NewSignal(cx, "models"),
 		model: core.NewSignal(cx, ""),
@@ -435,21 +445,159 @@ func (u *ui) importClone() {
 //
 // 不是 wav 的（mp3 / m4a / flac…）后端会先转成 wav 再存，转换期间的进度
 // 打进「日志」页和状态栏；这里只留一条「正在导入」的忙碌提示。
-func (u *ui) importPath(path string) {
+func (u *ui) importPath(path string) { u.importPathWith(path, false) }
+
+// importPathWith 导入后可选把源文件删掉（录音落到临时目录时用）。
+func (u *ui) importPathWith(path string, removeAfter bool) {
 	u.action("正在导入参考音频…（不是 wav 会先转码）", func(ctx context.Context) (string, error) {
 		var out VoiceFile
 		body := map[string]any{"path": path}
-		if err := u.cl.do(ctx, http.MethodPost, "/api/voices", body, &out, 3*time.Minute); err != nil {
+		err := u.cl.do(ctx, http.MethodPost, "/api/voices", body, &out, 3*time.Minute)
+		if removeAfter {
+			_ = os.Remove(path) // 录的临时 wav，入库后就没用了
+		}
+		if err != nil {
 			return "", err
 		}
 		u.post(func() {
 			u.clonePath.Set("")
-			u.refAudio.Set(out.ID)
-			u.st.clones = append([]VoiceFile{out}, u.st.clones...)
+			// 同一段音频重复导入会命中同一个 id，参考文本就当作重新填
+			delete(u.st.refTexts, out.ID)
+			u.pickRef(out.ID)
 			u.st.say("已导入参考音频：" + out.Name)
 		})
+		// 顺序以服务端为准：本地把自己插到最前面的话，下一次刷新列表会跳位，
+		// 看起来就像「刚导入的取样被换成了另一条」。
+		u.refreshVoices()
 		return "", nil
 	})
+}
+
+// refreshVoices 重新拉一次参考音频库（服务端按入库时间倒序）。
+func (u *ui) refreshVoices() {
+	go func() {
+		var clips VoicesResponse
+		if err := u.cl.do(u.ctx, http.MethodGet, "/api/voices", nil, &clips, 10*time.Second); err != nil {
+			return
+		}
+		u.post(func() { u.st.clones, u.st.cloneAt = clips.Voices, clips.Dir })
+	}()
+}
+
+// pickRef 切换当前使用的参考音频，参考文本按取样各记各的。
+func (u *ui) pickRef(id string) {
+	cur := u.refAudio.Get()
+	if cur != "" && cur != id {
+		u.st.refTexts[cur] = u.refText.Get()
+	}
+	u.refAudio.Set(id)
+	if id == "" || id == cur {
+		if id == "" {
+			u.refText.Set("")
+		}
+		return
+	}
+	u.refText.Set(u.st.refTexts[id])
+}
+
+// ---------------------------------------------------------------- 试听 / 录音
+
+// playVoice 试听一条参考音频；再点同一条就是停止。
+func (u *ui) playVoice(id string) {
+	dir := u.data().cloneAt
+	if dir == "" {
+		u.post(func() { u.st.fail("还没拿到参考音频目录，连上后端再试") })
+		return
+	}
+	path := filepath.Join(dir, id)
+	if currentVoiceClip() == path {
+		u.stopVoice()
+		return
+	}
+	if err := playVoiceClip(path); err != nil {
+		u.post(func() { u.st.fail("试听失败：" + err.Error()) })
+		return
+	}
+	u.post(func() {
+		u.st.playing = path
+		u.st.say("试听：" + u.cloneName(id))
+	})
+	// 播完（或被下一次播放顶掉）再把按钮恢复成「▶」
+	go func() {
+		for i := 0; i < 3000; i++ { // 最多盯 10 分钟
+			time.Sleep(200 * time.Millisecond)
+			if currentVoiceClip() != path {
+				break
+			}
+		}
+		u.post(func() {
+			if u.st.playing == path {
+				u.st.playing = ""
+			}
+		})
+	}()
+}
+
+// stopVoice 停掉正在试听的音频。
+func (u *ui) stopVoice() {
+	stopVoiceClip()
+	u.post(func() { u.st.playing = "" })
+}
+
+// recordToggle 开始 / 停止录音；停下来直接入库并选中。
+func (u *ui) recordToggle() {
+	if isRecording() {
+		u.stopRecord()
+		return
+	}
+	u.stopVoice() // 别把扬声器里的声音录进去
+	if err := startRecording(); err != nil {
+		u.post(func() { u.st.fail(err.Error()) })
+		return
+	}
+	started := nowMilli()
+	u.post(func() {
+		u.st.recStarted = started
+		u.st.recElapsed = 0
+		u.st.say("正在录音：对着话筒说 3~10 秒，说完再点一次「停止录音」")
+	})
+	// 录制时长是界面上的唯一反馈，得靠定时 post 才涨得动
+	go func() {
+		for {
+			time.Sleep(400 * time.Millisecond)
+			if !isRecording() {
+				return
+			}
+			u.post(func() { u.st.recElapsed = nowMilli() - u.st.recStarted })
+		}
+	}()
+}
+
+// stopRecord 停止录音 → 落成临时 wav → 交给后端入库（顺带删掉临时文件）。
+func (u *ui) stopRecord() {
+	tmp, err := os.CreateTemp("", "tts-rec-*.wav")
+	if err != nil {
+		cancelRecording()
+		u.post(func() {
+			u.st.recStarted, u.st.recElapsed = 0, 0
+			u.st.fail("录音存不成临时文件：" + err.Error())
+		})
+		return
+	}
+	path := tmp.Name()
+	tmp.Close() // MCI 自己会写这个文件，先把句柄放掉
+	if err := stopRecording(path); err != nil {
+		_ = os.Remove(path)
+		u.post(func() {
+			u.st.recStarted, u.st.recElapsed = 0, 0
+			u.st.fail(err.Error())
+		})
+		return
+	}
+	u.post(func() {
+		u.st.recStarted, u.st.recElapsed = 0, 0
+	})
+	u.importPathWith(path, true)
 }
 
 // pickAudioFile 是系统文件选择框（实现见 picker_windows.go / picker_other.go）。
@@ -476,8 +624,9 @@ func (u *ui) deleteClone(id string) {
 				}
 			}
 			u.st.clones = list
+			delete(u.st.refTexts, id)
 			if u.refAudio.Get() == id {
-				u.refAudio.Set("")
+				u.pickRef("")
 			}
 			u.st.say("已删除参考音频")
 		})

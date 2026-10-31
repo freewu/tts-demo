@@ -13,6 +13,7 @@ package voices
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -106,6 +107,13 @@ type Voice struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// indexFile 存「文件名 → 展示名」的对照表。
+//
+// 文件名是内容寻址的 `clone-<sha1 前 12 位>.wav`，光看文件名永远只能显示
+// 「克隆音色 abc123」——用户导入时那句「我的录音」会丢，列表一刷新看起来
+// 就像「选中的取样被换成了另一条」。所以展示名单独记一份。
+const indexFile = "index.json"
+
 // Store 是一个参考音频目录。
 type Store struct{ Dir string }
 
@@ -125,6 +133,7 @@ func (s *Store) List() ([]Voice, error) {
 		}
 		return nil, fmt.Errorf("读取参考音频目录失败: %w", err)
 	}
+	index := s.readIndex()
 	for _, entry := range entries {
 		if entry.IsDir() || !allowedExts[strings.ToLower(filepath.Ext(entry.Name()))] {
 			continue
@@ -134,9 +143,13 @@ func (s *Store) List() ([]Voice, error) {
 			continue
 		}
 		path := filepath.Join(s.Dir, entry.Name())
+		name := displayName(entry.Name())
+		if saved, ok := index[entry.Name()]; ok && saved != "" {
+			name = saved
+		}
 		out = append(out, Voice{
 			ID:         entry.Name(),
-			Name:       displayName(entry.Name()),
+			Name:       name,
 			Path:       path,
 			Size:       info.Size(),
 			DurationMS: wavDurationMS(path),
@@ -194,6 +207,7 @@ func (s *Store) Save(name string, r io.Reader) (Voice, error) {
 	if err != nil {
 		return Voice{}, err
 	}
+	s.rememberName(final, displayName(name))
 	return Voice{
 		ID:         final,
 		Name:       displayName(name),
@@ -232,9 +246,9 @@ func (s *Store) Import(path string) (Voice, error) {
 		return Voice{}, err
 	}
 	voice.Name = displayName(filepath.Base(path))
-	// 用原文件的修改时间更符合直觉（列表按它倒序）
-	_ = os.Chtimes(voice.Path, info.ModTime(), info.ModTime())
-	voice.CreatedAt = info.ModTime()
+	s.rememberName(voice.ID, voice.Name)
+	// 列表按入库时间倒序：不要用原文件的 mtime，否则「刚导入一段去年录的音频」
+	// 会掉到列表最后，界面看起来就像选中的取样被换成了别的
 	return voice, nil
 }
 
@@ -253,11 +267,9 @@ func (s *Store) ImportConverted(original, wavPath string) (Voice, error) {
 	if err != nil {
 		return Voice{}, err
 	}
+	// 展示名沿用原文件名（ref.mp3 转出来的 wav 在列表里还叫 ref）
 	voice.Name = displayName(filepath.Base(CleanPath(original)))
-	if info, statErr := os.Stat(CleanPath(original)); statErr == nil {
-		_ = os.Chtimes(voice.Path, info.ModTime(), info.ModTime())
-		voice.CreatedAt = info.ModTime()
-	}
+	s.rememberName(voice.ID, voice.Name)
 	return voice, nil
 }
 
@@ -289,7 +301,78 @@ func (s *Store) Delete(id string) error {
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("删除失败: %w", err)
 	}
+	s.forgetName(filepath.Base(path))
 	return nil
+}
+
+// ---------------------------------------------------------------- 展示名索引
+
+// readIndex 读对照表；文件不存在 / 坏了都当成空表（展示名丢了不算致命）。
+func (s *Store) readIndex() map[string]string {
+	out := map[string]string{}
+	if s == nil || s.Dir == "" {
+		return out
+	}
+	data, err := os.ReadFile(filepath.Join(s.Dir, indexFile))
+	if err != nil {
+		return out
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return map[string]string{}
+	}
+	return out
+}
+
+// writeIndex 落盘：先写临时文件再 rename，半个 index.json 比丢了名字更糟。
+func (s *Store) writeIndex(idx map[string]string) error {
+	data, err := json.MarshalIndent(idx, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(s.Dir, ".index-*")
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(s.Dir, indexFile))
+}
+
+// rememberName 记住一条取样的展示名。名字只影响界面，写不进去不该让导入失败。
+func (s *Store) rememberName(id, name string) {
+	if s == nil || s.Dir == "" || id == "" || name == "" {
+		return
+	}
+	// 「克隆音色 xxxx」是兜底名，不值得记（记了反而把后来导入的真名字盖掉）
+	if strings.HasPrefix(name, "克隆音色 ") {
+		return
+	}
+	idx := s.readIndex()
+	if idx[id] == name {
+		return
+	}
+	idx[id] = name
+	_ = s.writeIndex(idx)
+}
+
+// forgetName 在删除取样时把对照表里的那条也去掉。
+func (s *Store) forgetName(id string) {
+	if s == nil || s.Dir == "" || id == "" {
+		return
+	}
+	idx := s.readIndex()
+	if _, ok := idx[id]; !ok {
+		return
+	}
+	delete(idx, id)
+	_ = s.writeIndex(idx)
 }
 
 // DisplayNameFor 按文件名算展示名（去掉扩展名和 clone- 前缀）。
@@ -343,6 +426,17 @@ func wavDurationMS(path string) uint64 {
 			}
 			if len(body) >= 12 {
 				byteRate = uint32(body[8]) | uint32(body[9])<<8 | uint32(body[10])<<16 | uint32(body[11])<<24
+			}
+			// MCI 存出来的 wav 头里 byteRate 是错的（实测 24kHz/16bit/单声道写成了
+			// 11025），照着它算时长能差 4 倍。PCM 就自己按 采样率×声道×位深 重算。
+			if len(body) >= 16 {
+				format := uint16(body[0]) | uint16(body[1])<<8
+				channels := uint32(body[2]) | uint32(body[3])<<8
+				rate := uint32(body[4]) | uint32(body[5])<<8 | uint32(body[6])<<16 | uint32(body[7])<<24
+				bits := uint32(body[14]) | uint32(body[15])<<8
+				if format == 1 && channels > 0 && rate > 0 && bits > 0 {
+					byteRate = rate * channels * bits / 8
+				}
 			}
 			if padded > int64(size) {
 				if _, err := file.Seek(1, io.SeekCurrent); err != nil {

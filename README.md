@@ -356,6 +356,8 @@ IndexTTS 2 这条链路完全在应用内：
 * 存放位置：`<data dir>/voices/`（`GET /api/voices` 会连目录一起返回）；
 * 上传方式：web 端点「上传参考音频」直接传文件（`POST /api/voices`，multipart 字段名 `file`）；
   桌面壳点「选择音频文件…」弹系统文件选择框（`comdlg32!GetOpenFileNameW`），选完自动导入；
+  也可以点「● 录制声音」用话筒现录一段（MCI 的 `waveaudio` 设备，固定 24kHz / 16bit / 单声道，
+  再点「■ 停止录音」就入库并选中，临时 wav 入库后自动删掉）；
   也可以把完整路径粘进输入框点「导入路径」（同一个接口，`application/json {"path": "D:/ref.wav"}`）；
   过滤串必须自己拼 UTF-16（`名字\0模式\0…\0\0`）：`syscall.UTF16PtrFromString` 遇到中间的 NUL
   直接返回 `EINVAL`，把它转成指针会变成「点了没反应、不弹窗」；对话框在锁住的 OS 线程上弹
@@ -367,6 +369,11 @@ IndexTTS 2 这条链路完全在应用内：
   命令行同样可用：`python -m tts_worker convert --in ref.m4a --out ref.wav`；
 * 内容寻址：文件名是 `clone-<sha1 前 12 位>.<ext>`，同样内容重复上传不会产生第二份；
   上限 32 MiB，可转的格式包括 `.wav/.mp3/.m4a/.flac/.ogg/.opus/.aac/.wma/.aiff/.amr`；
+* 每条取样右边有「▶」可以**试听**（`GET /api/voices/{id}/audio`，走 `http.ServeFile`
+  所以带 Range，前端 `<audio>` 和桌面壳的 MCI 都能拖进度条）；列表按**入库时间**倒序，
+  不沿用源文件的 mtime —— 导入一段去年录的音频不会掉到列表最后（那看起来像「选中的取样被换掉了」）；
+* **参考文本按取样各记各的**：从 A 切到 B 不会把 A 的文字稿留在框里（文本配错音色就不对了），
+  切回 A 文字还在。
 * 合成时前端只传 `ref_audio = <文件名>`（可选 `ref_text`），`core` 负责换成绝对路径塞进
   worker 的 `extra`，前端拿不到也传不了任意路径（`Resolve()` 会挡掉目录穿越）；
 * 哪些模型能用由清单的 `clone = true` 决定，给不支持克隆的模型传 `ref_audio` 会被 400 拒绝
@@ -497,6 +504,7 @@ wav / mp3 都能放 —— 以前用 `Media.SoundPlayer` 只认 wav，edge-tts �
 | GET | `/api/env` · POST `/api/env/setup` | 查看 / 准备 Python 环境（`groups` 是环境组） |
 | POST | `/api/env/activate` | 切换环境组：`{"venv": "indextts2"}`，空串 = 共享环境 |
 | GET · POST | `/api/voices` | 克隆音色库：列表 / 上传（multipart `file` 或 `{"path": ...}`，非 wav 自动转码） |
+| GET | `/api/voices/{id}/audio` | 试听一条参考音频（带 Range，直接当 `<audio src>` 或交给 MCI） |
 | DELETE | `/api/voices/{id}` | 删一条参考音频 |
 | GET | `/api/hub/{owner}/{repo}` | 探测 HF 仓库（文件、体积、结构提示） |
 | GET | `/api/logs` · `/api/events` | 历史日志 / SSE 实时事件 |

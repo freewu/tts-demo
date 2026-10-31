@@ -90,7 +90,11 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
   // 数组每次都是新对象 → 用户刚选的音色立刻被打回第一个（看起来就是「切不了」）。
   const voiceKey = voices.map((v) => v.id).join(",");
   useEffect(() => {
-    setVoice((current) => (current && voices.some((v) => v.id === current) ? current : voices[0]?.id ?? ""));
+    setVoice((current) =>
+      current && voices.some((v) => v.id === current)
+        ? current
+        : (voices[0]?.id ?? ""),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelId, voiceKey]);
 
@@ -163,7 +167,8 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
         const now = await api.synthJob(job.id);
         setElapsedMs(now.elapsed_ms);
         if (now.state === "done") {
-          if (!now.result) throw new Error("任务完成了但没有结果，去「生成记录」里看看");
+          if (!now.result)
+            throw new Error("任务完成了但没有结果，去「生成记录」里看看");
           setResult(now.result);
           onSynthesized?.();
           return;
@@ -172,7 +177,8 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     } catch (err) {
-      if (alive.current) setError(err instanceof Error ? err.message : String(err));
+      if (alive.current)
+        setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (alive.current) {
         setBusy(false);
@@ -211,10 +217,18 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
               setRefAudio("");
             }}
             disabled={Boolean(refAudio)}
-            title={refAudio ? "正在用克隆音色，清掉克隆音色才能切回内置音色" : undefined}
+            title={
+              refAudio
+                ? "正在用克隆音色，清掉克隆音色才能切回内置音色"
+                : undefined
+            }
           >
-            {refAudio && <option value="">（用克隆音色，已忽略内置音色）</option>}
-            {voices.length === 0 && !refAudio && <option value="">这个模型没有内置音色</option>}
+            {refAudio && (
+              <option value="">（用克隆音色，已忽略内置音色）</option>
+            )}
+            {voices.length === 0 && !refAudio && (
+              <option value="">这个模型没有内置音色</option>
+            )}
             {voices.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.label}
@@ -241,12 +255,17 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
           <div className="row">
             <label>
               克隆音色
-              <select value={refAudio} onChange={(e) => setRefAudio(e.target.value)}>
+              <select
+                value={refAudio}
+                onChange={(e) => setRefAudio(e.target.value)}
+              >
                 <option value="">不用（走上面的内置音色）</option>
                 {clones.map((v) => (
                   <option key={v.id} value={v.id}>
                     {v.name}
-                    {v.duration_ms ? `（${(v.duration_ms / 1000).toFixed(1)}s）` : ""}
+                    {v.duration_ms
+                      ? `（${(v.duration_ms / 1000).toFixed(1)}s）`
+                      : ""}
                   </option>
                 ))}
               </select>
@@ -269,14 +288,28 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
               title="上传一段 3~15 秒、干净无背景音的录音（不是 wav 会自动转成 wav）"
             >
               {uploading ? "处理中…" : "上传参考音频"}
-
             </button>
             {refAudio && (
-              <button className="btn danger" onClick={() => void removeClone(refAudio)}>
+              <button
+                className="btn danger"
+                onClick={() => void removeClone(refAudio)}
+              >
                 删除这条
               </button>
             )}
           </div>
+
+          {refAudio && (
+            <div className="row">
+              {/* 试听：确认「现在用的到底是哪一段」，而不是导入完就只能靠名字猜 */}
+              <audio
+                key={refAudio}
+                controls
+                preload="none"
+                src={api.voiceAudio(refAudio)}
+              />
+            </div>
+          )}
 
           {refAudio && (
             <label>
@@ -291,8 +324,8 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
           )}
 
           <p className="muted small">
-            参考音频存在数据目录的 <code>voices/</code> 里，所有能克隆的模型共用；
-            3~15 秒、单人、无背景音效果最好。
+            参考音频存在数据目录的 <code>voices/</code>{" "}
+            里，所有能克隆的模型共用； 3~15 秒、单人、无背景音效果最好。
           </p>
         </div>
       )}
@@ -310,7 +343,9 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
             <span style={{ width: "100%" }} />
           </div>
           <p className="muted small">
-            {jobId ? `任务 ${jobId} 在跑，已等待 ${formatElapsed(elapsedMs)}。` : "正在排队…"}
+            {jobId
+              ? `任务 ${jobId} 在跑，已等待 ${formatElapsed(elapsedMs)}。`
+              : "正在排队…"}
             第一次加载模型会久一点；完成后会自动出现在「生成记录」里。
           </p>
         </div>
@@ -318,10 +353,14 @@ export default function SynthPanel({ models, activeId, onSynthesized }: Props) {
 
       <div className="row row-end">
         {enabled.length === 0 && (
-          <span className="muted small">还没有启用的模型：去「模型」页点「启用」（权重没下完就先「下载」）</span>
+          <span className="muted small">
+            还没有启用的模型：去「模型」页点「启用」（权重没下完就先「下载」）
+          </span>
         )}
         {model && enabled.length > 0 && !isUsable(model) && (
-          <span className="muted small">这个模型还没就绪，先去「模型」页点「下载」</span>
+          <span className="muted small">
+            这个模型还没就绪，先去「模型」页点「下载」
+          </span>
         )}
         <button
           className="btn primary"

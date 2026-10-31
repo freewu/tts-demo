@@ -998,6 +998,82 @@ func TestCloneVoiceImport(t *testing.T) {
 	})
 }
 
+// TestCloneVoiceRecord 「录制声音」不弹任何东西：点一下开始录（按钮变「停止录音」），
+// 再点一下停下来 —— 录好的 wav 走和「导入路径」同一条路入库并自动选中。
+func TestCloneVoiceRecord(t *testing.T) {
+	f := newFixture(t)
+	f.setCloneActive(true)
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+	// 测试里别真去占麦克风：录音换成写一段静音 wav
+	t.Setenv("TTS_NO_RECORD", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("text:试听与参数")
+	app.Press("id:synth-model")
+	app.Press("id:pick-your-tts")
+	app.WaitFor("id:clone-record", 5*time.Second)
+
+	app.Press("id:clone-record")
+	// 录起来了要看得见：按钮变成「停止录音」
+	app.WaitFor("text:停止录音", 5*time.Second)
+	time.Sleep(300 * time.Millisecond) // 让「已录 N 秒」的心跳至少走一轮
+
+	app.Press("id:clone-record")
+	// 录完的临时 wav 交给后端入库
+	app.WaitUntil(5*time.Second, func() bool {
+		for _, line := range f.requestList() {
+			if strings.HasPrefix(line, "POST /api/voices path=") && strings.Contains(line, "tts-rec-") {
+				return true
+			}
+		}
+		return false
+	})
+	// 入库之后自动选中新那条，按钮也回到「录制」
+	app.WaitUntil(5*time.Second, func() bool { return app.Query("id:clone-clone-imported.wav") != nil })
+	app.WaitFor("text:已导入参考音频：imported", 5*time.Second)
+	app.WaitFor("text:录制声音", 5*time.Second)
+}
+
+// TestCloneRefTextFollowsVoice 参考文本跟着各自的取样走。
+//
+// 之前只有一个 refText 输入框：从 A 切到 B，A 的文本还留在框里，克隆出来的
+// 就"变成别人"了。现在每条取样各记各的，切回去还在。
+func TestCloneRefTextFollowsVoice(t *testing.T) {
+	f := newFixture(t)
+	f.setCloneActive(true)
+	f.addVoice(map[string]any{
+		"id": "clone-second.wav", "name": "第二条", "duration_ms": 3000,
+		"path": "C:/data/voices/clone-second.wav", "size": 40000,
+	})
+	t.Setenv("TTS_API", f.server.URL)
+	t.Setenv("TTS_NO_SPAWN", "1")
+	t.Setenv("TTS_NO_PLAY", "1")
+
+	app := nsgotest.Start(t, Root, nsgotest.Size(1180, 820))
+	app.WaitFor("text:BreezeTTS 2", 5*time.Second)
+	app.Press("text:试听与参数")
+	app.Press("id:synth-model")
+	app.Press("id:pick-your-tts")
+	app.WaitFor("id:clone-clone-second.wav", 5*time.Second)
+
+	// A：填上 A 的文本
+	app.Press("id:clone-clone-demo.wav")
+	app.WaitFor("id:clone-ref-text", 5*time.Second)
+	app.Type("id:clone-ref-text", "这是 A 说的那句话")
+	app.Find("text:这是 A 说的那句话")
+
+	// 切到 B：框里不能残留 A 的文本
+	app.Press("id:clone-clone-second.wav")
+	app.WaitForGone("text:这是 A 说的那句话", 5*time.Second)
+
+	// 切回 A：文本要回来（不用重打）
+	app.Press("id:clone-clone-demo.wav")
+	app.WaitFor("text:这是 A 说的那句话", 5*time.Second)
+}
+
 // TestCloneVoicePickFile 「选择音频文件…」弹系统对话框：选中的路径原样送给后端，
 // 不是 wav 也没关系（转码在后端做），回来之后自动选中刚入库的那条。
 func TestCloneVoicePickFile(t *testing.T) {

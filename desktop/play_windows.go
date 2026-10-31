@@ -87,6 +87,16 @@ func playPath(path string) error {
 	return nil
 }
 
+// stopPath 停掉正在播放的音频（顺带释放别名和文件句柄）。
+func stopPath() {
+	mciMu.Lock()
+	defer mciMu.Unlock()
+	_ = mciCommand("close " + mciAlias)
+}
+
+// playbackMode 问播放器现在在干什么：playing / stopped / paused…
+func playbackMode() (string, error) { return mciStatus("mode") }
+
 // mciStatus 取一个状态字符串（例如 mode → playing/stopped）。
 func mciStatus(item string) (string, error) {
 	ptr, err := syscall.UTF16PtrFromString("status " + mciAlias + " " + item)

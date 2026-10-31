@@ -1465,6 +1465,14 @@ func (c *Core) ImportVoice(path string) (voices.Voice, error) {
 	return c.importVoiceFile(path, "")
 }
 
+// VoicePath 把参考音频的 id 换成绝对路径（试听用；Resolve 会挡掉目录穿越）。
+func (c *Core) VoicePath(id string) (string, error) {
+	if c.Voices == nil {
+		return "", errors.New("参考音频目录没初始化")
+	}
+	return c.Voices.Resolve(id)
+}
+
 // DeleteVoice 删掉一条参考音频。
 func (c *Core) DeleteVoice(id string) error {
 	if c.Voices == nil {

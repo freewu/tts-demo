@@ -494,6 +494,18 @@ func TestVoicesEndpoints(t *testing.T) {
 		t.Fatalf("列表里应该有一条，实际 %v", body["voices"])
 	}
 
+	// 试听：GET /api/voices/{id}/audio 就是那段音频本身（前端 <audio src> 用）
+	rec = do(t, s, http.MethodGet, "/api/voices/"+id+"/audio", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("试听应该 200，得到 %d：%s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "audio/wav" {
+		t.Fatalf("Content-Type 应该是 audio/wav，实际 %q", ct)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), testWAV(1)) {
+		t.Fatalf("试听返回的不是入库的那段音频（%d 字节）", rec.Body.Len())
+	}
+
 	// 删掉
 	rec = do(t, s, http.MethodDelete, "/api/voices/"+id, "")
 	if rec.Code != http.StatusNoContent {
@@ -508,6 +520,16 @@ func TestVoicesEndpoints(t *testing.T) {
 	rec = do(t, s, http.MethodDelete, "/api/voices/"+id, "")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("重复删除应该 404，得到 %d", rec.Code)
+	}
+
+	// 试听一个不存在的：404（别把 voices 目录拼出一个越界的路径出去）
+	rec = do(t, s, http.MethodGet, "/api/voices/nope.wav/audio", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("试听不存在的文件应该 404，得到 %d", rec.Code)
+	}
+	rec = do(t, s, http.MethodGet, "/api/voices/..%2F..%2Fstate.toml/audio", "")
+	if rec.Code == http.StatusOK {
+		t.Fatalf("目录穿越应该被挡住，实际 200")
 	}
 }
 

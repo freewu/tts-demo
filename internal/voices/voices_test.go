@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // makeWAV 造一段 16bit 单声道 PCM wav：秒数用来验证时长解析。
@@ -128,6 +129,90 @@ func TestImportCopiesSource(t *testing.T) {
 	}
 	if _, err := os.Stat(item.Path); err != nil {
 		t.Fatalf("删掉源文件不该影响库里的副本: %v", err)
+	}
+}
+
+// TestNameSurvivesRefresh 展示名要活过「列表刷新」。
+//
+// 文件名是内容寻址的 clone-<sha1>.wav：只有 index.json 记着原名，
+// 刷新后列表里才还叫「我的录音」，而不是掉成「克隆音色 abc123」——
+// 后者看起来就像用户刚导入的取样被换成了另一条。
+func TestNameSurvivesRefresh(t *testing.T) {
+	s := newStore(t)
+	src := filepath.Join(t.TempDir(), "我的录音.wav")
+	if err := os.WriteFile(src, makeWAV(t, 2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.Import(src)
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if item.Name != "我的录音" {
+		t.Fatalf("导入结果里的名字应该是原文件名，实际 %q", item.Name)
+	}
+	// 换一个 Store 实例（等价于「列表刷新」）也得还是这个名字
+	fresh := New(s.Dir)
+	list, err := fresh.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 1 || list[0].Name != "我的录音" {
+		t.Fatalf("刷新后名字应该还是「我的录音」，实际 %v", list)
+	}
+
+	// 删掉之后对照表也清掉，重新导入同内容还能重新起名
+	if err := fresh.Delete(item.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if idx := fresh.readIndex(); len(idx) != 0 {
+		t.Fatalf("删掉取样后对照表应该空了，实际 %v", idx)
+	}
+}
+
+// TestWavDurationIgnoresBrokenByteRate MCI 存出来的 wav 头里 byteRate 是错的，
+// 时长得按 采样率×声道×位深 自己算，不然 1.8 秒会显示成 7.8 秒。
+func TestWavDurationIgnoresBrokenByteRate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mci.wav")
+	data := makeWAV(t, 2) // 16kHz / 16bit / 单声道
+	// 把 byteRate 改成错的（MCI 实测会把 48000 写成 11025 这种）
+	off := 28 // fmt chunk 里 byteRate 的位置
+	data[off], data[off+1], data[off+2], data[off+3] = 0x49, 0x2B, 0x00, 0x00
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := wavDurationMS(path)
+	if got < 1900 || got > 2100 {
+		t.Fatalf("时长应该约 2000ms，实际 %d（会不会在信 byteRate？）", got)
+	}
+}
+
+func TestImportKeepsInsertionOrder(t *testing.T) {
+	s := newStore(t)
+
+	// 先放一段「去年录的」音频：它的 mtime 很旧，但刚导入的应该排最前面
+	old := filepath.Join(t.TempDir(), "去年的录音.wav")
+	if err := os.WriteFile(old, makeWAV(t, 2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-400 * 24 * time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.Import(old)
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+
+	list, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != first.ID {
+		t.Fatalf("刚导入的应该在列表里且只有这一条：%v", list)
+	}
+	if list[0].CreatedAt.Sub(past) < 300*24*time.Hour {
+		t.Fatalf("排序时间应该用入库时间，不该沿用源文件的旧 mtime：%v", list[0].CreatedAt)
 	}
 }
 

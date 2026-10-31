@@ -31,19 +31,27 @@ async function toJson<T>(res: Response): Promise<T> {
 
 export const api = {
   models(refresh = false): Promise<ModelsResponse> {
-    return fetch(`${BASE}/api/models?refresh=${refresh}`).then(toJson<ModelsResponse>);
+    return fetch(`${BASE}/api/models?refresh=${refresh}`).then(
+      toJson<ModelsResponse>,
+    );
   },
   model(id: string): Promise<ModelInfo> {
     return fetch(`${BASE}/api/models/${id}`).then(toJson<ModelInfo>);
   },
   prepare(id: string): Promise<unknown> {
-    return fetch(`${BASE}/api/models/${id}/prepare`, { method: "POST" }).then(toJson);
+    return fetch(`${BASE}/api/models/${id}/prepare`, { method: "POST" }).then(
+      toJson,
+    );
   },
   activate(id: string): Promise<unknown> {
-    return fetch(`${BASE}/api/models/${id}/activate`, { method: "POST" }).then(toJson);
+    return fetch(`${BASE}/api/models/${id}/activate`, { method: "POST" }).then(
+      toJson,
+    );
   },
   deactivate(id: string): Promise<unknown> {
-    return fetch(`${BASE}/api/models/${id}/deactivate`, { method: "POST" }).then(toJson);
+    return fetch(`${BASE}/api/models/${id}/deactivate`, {
+      method: "POST",
+    }).then(toJson);
   },
   deactivateAll(): Promise<unknown> {
     return fetch(`${BASE}/api/deactivate-all`, { method: "POST" }).then(toJson);
@@ -87,21 +95,30 @@ export const api = {
     const form = new FormData();
     // 第三个参数带上原始文件名，后端据此取扩展名和展示名
     form.append("file", file, name ?? file.name);
-    return fetch(`${BASE}/api/voices`, { method: "POST", body: form }).then(toJson<VoiceFile>);
+    return fetch(`${BASE}/api/voices`, { method: "POST", body: form }).then(
+      toJson<VoiceFile>,
+    );
+  },
+  /** 试听一条参考音频（直接当 <audio src> 用） */
+  voiceAudio(id: string): string {
+    return `${BASE}/api/voices/${encodeURIComponent(id)}/audio`;
   },
   deleteVoice(id: string): Promise<unknown> {
-    return fetch(`${BASE}/api/voices/${encodeURIComponent(id)}`, { method: "DELETE" }).then(
-      (res) => {
-        if (!res.ok && res.status !== 204) return toJson(res);
-        return undefined;
-      },
-    );
+    return fetch(`${BASE}/api/voices/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }).then((res) => {
+      if (!res.ok && res.status !== 204) return toJson(res);
+      return undefined;
+    });
   },
   settings(): Promise<SettingsResponse> {
     return fetch(`${BASE}/api/settings`).then(toJson<SettingsResponse>);
   },
   /** 不传 = 不改；空字符串 = 恢复默认 */
-  saveSettings(layout: { models_dir?: string; out_dir?: string }): Promise<SettingsResponse> {
+  saveSettings(layout: {
+    models_dir?: string;
+    out_dir?: string;
+  }): Promise<SettingsResponse> {
     return fetch(`${BASE}/api/settings`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
@@ -109,10 +126,14 @@ export const api = {
     }).then(toJson<SettingsResponse>);
   },
   history(limit = 100): Promise<HistoryResponse> {
-    return fetch(`${BASE}/api/history?limit=${limit}`).then(toJson<HistoryResponse>);
+    return fetch(`${BASE}/api/history?limit=${limit}`).then(
+      toJson<HistoryResponse>,
+    );
   },
   deleteHistory(file: string): Promise<unknown> {
-    return fetch(`${BASE}/api/history/${encodeURIComponent(file)}`, { method: "DELETE" }).then(toJson);
+    return fetch(`${BASE}/api/history/${encodeURIComponent(file)}`, {
+      method: "DELETE",
+    }).then(toJson);
   },
   env(): Promise<EnvResponse> {
     return fetch(`${BASE}/api/env`).then(toJson<EnvResponse>);
@@ -133,10 +154,14 @@ export const api = {
     }).then(toJson<ActivateEnvResponse>);
   },
   python(refresh = false): Promise<PythonResponse> {
-    return fetch(`${BASE}/api/python?refresh=${refresh}`).then(toJson<PythonResponse>);
+    return fetch(`${BASE}/api/python?refresh=${refresh}`).then(
+      toJson<PythonResponse>,
+    );
   },
   pythonVersions(): Promise<PythonVersionsResponse> {
-    return fetch(`${BASE}/api/python/versions`).then(toJson<PythonVersionsResponse>);
+    return fetch(`${BASE}/api/python/versions`).then(
+      toJson<PythonVersionsResponse>,
+    );
   },
   pythonInstall(version: string): Promise<unknown> {
     return fetch(`${BASE}/api/python/install`, {

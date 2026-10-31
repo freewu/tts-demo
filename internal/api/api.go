@@ -55,6 +55,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/voices", s.listVoices)
 	mux.HandleFunc("POST /api/voices", s.saveVoice)
 	mux.HandleFunc("DELETE /api/voices/{id}", s.deleteVoice)
+	mux.HandleFunc("GET /api/voices/{id}/audio", s.serveVoiceAudio)
 	mux.HandleFunc("GET /api/env", s.envStatus)
 	mux.HandleFunc("POST /api/env/setup", s.envSetup)
 	mux.HandleFunc("POST /api/env/activate", s.envActivate)
@@ -438,6 +439,21 @@ func (s *Server) saveVoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, voice)
+}
+
+// serveVoiceAudio 把库里的参考音频发出去，供界面「试听」。
+//
+// 走 ServeFile 是因为它自带 Range 支持：浏览器的 <audio> 拖动进度条、
+// 桌面壳的播放器都会先发一个小 Range 请求探路。
+func (s *Server) serveVoiceAudio(w http.ResponseWriter, r *http.Request) {
+	path, err := s.Core.VoicePath(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", audioMime(path))
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFile(w, r, path)
 }
 
 // deleteVoice 删掉一条参考音频。

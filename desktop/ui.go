@@ -145,6 +145,8 @@ const (
 	buttonQuiet buttonKind = iota
 	buttonPrimary
 	buttonDanger
+	// buttonRec 是「录音」那颗：红色描边，录制中会带计时。
+	buttonRec
 )
 
 // button 是一个按钮；可选的 testID 让 UI 测试能稳定地找到它。
@@ -181,6 +183,10 @@ func (u *ui) button(label func() string, kind buttonKind, disabled func() bool, 
 			case buttonDanger:
 				s.Background, s.BorderColor = p.Surface, p.Border
 				s.Hover = &core.Style{Background: p.Danger.Faded(0.16), BorderColor: p.Danger.Faded(0.5)}
+			case buttonRec:
+				s.Background, s.BorderColor = p.Danger.Faded(0.12), p.Danger.Faded(0.55)
+				s.Hover = &core.Style{Background: p.Danger.Faded(0.2), BorderColor: p.Danger}
+				s.Active = &core.Style{Background: p.Danger.Faded(0.3), BorderColor: p.Danger}
 			}
 			if off() {
 				s.Opacity = core.Alpha(0.42)
@@ -191,8 +197,11 @@ func (u *ui) button(label func() string, kind buttonKind, disabled func() bool, 
 			ContentFunc: label,
 			StyleFunc: func() core.Style {
 				color := u.pal().Text
-				if kind == buttonPrimary {
+				switch kind {
+				case buttonPrimary:
 					color = u.pal().AccentText
+				case buttonRec:
+					color = u.pal().Danger
 				}
 				return core.Style{FontSize: 13, Color: color, FontWeight: core.FontWeightMedium}
 			},
@@ -266,7 +275,16 @@ func elapsedMS(ms uint64) string {
 	return fmt.Sprintf("已 %d 分 %d 秒", int(d.Minutes()), int(d.Seconds())%60)
 }
 
-// progressBar 是一条细进度条；percent 为 nil 表示体积未知（不确定态）。
+// recClock 是录音按钮上的计时：不显示时长的话，用户不知道到底录上没有。
+func (u *ui) recClock() string {
+	ms := u.data().recElapsed
+	if ms == 0 {
+		return ""
+	}
+	return fmt.Sprintf("（%.1fs）", float64(ms)/1000)
+}
+
+// progressBar 是一条细进度条；percent 为 nil 表示体积不确定（不确定态）。
 func (u *ui) progressBar(percent *float64, testID ...string) core.Node {
 	p := percent
 	fill := func() float32 {
